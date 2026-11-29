@@ -12,9 +12,15 @@ import SwiftUI
 // MARK: - AI 面板
 // 调用本机 notch-ai 服务（.work/notch-ai/server.js）。
 // 放在 ContentView.swift 内是为了不手改 .xcodeproj 的 target 文件列表。
+struct AIMessage: Codable {
+    let role: String
+    let content: String
+}
+
 struct AIRequest: Encodable {
     let question: String
     let web: Bool
+    let history: [AIMessage]
 }
 
 struct AIResponse: Decodable {
@@ -216,7 +222,13 @@ struct AIPanelView: View {
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.timeoutInterval = 180     // 必须大于服务端 120s 上游超时，否则必然先超时
-            req.httpBody = try JSONEncoder().encode(AIRequest(question: q, web: useWeb))
+            // 带上最近 3 轮，支持「那明天呢」这类追问
+            let history = store.turns.suffix(3).flatMap { turn in
+                [AIMessage(role: "user", content: turn.question),
+                 AIMessage(role: "assistant", content: turn.answer)]
+            }
+            req.httpBody = try JSONEncoder().encode(
+                AIRequest(question: q, web: useWeb, history: history))
 
             let (data, resp) = try await URLSession.shared.data(for: req)
             let parsed = try? JSONDecoder().decode(AIResponse.self, from: data)
