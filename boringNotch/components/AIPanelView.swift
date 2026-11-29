@@ -154,10 +154,30 @@ struct AIRequest: Encodable {
     let history: [AIMessage]
 }
 
+struct AISource: Decodable {
+    let title: String?
+    let url: String?
+}
+
+/// 服务端从回答里剥出来的动作（目前只有 open）
+struct AIAction: Decodable {
+    let type: String
+    let url: String
+}
+
 struct AIResponse: Decodable {
     let answer: String?
     let error: String?
     let searchProvider: String?
+    let sources: [AISource]?
+    let actions: [AIAction]?
+}
+
+/// 回答下方可以点的链接
+struct AILink: Codable, Identifiable, Hashable {
+    var id: String { url }
+    let title: String
+    let url: String
 }
 
 struct AITurn: Identifiable {
@@ -165,6 +185,7 @@ struct AITurn: Identifiable {
     let question: String
     let answer: String
     let provider: String
+    var links: [AILink] = []
 }
 
 @MainActor
@@ -178,6 +199,8 @@ struct AIPanelView: View {
     @EnvironmentObject private var vm: BoringViewModel
     @State private var pendingQuestion: String = ""
     @State private var failedQuestion: String = ""
+    /// 「已在浏览器打开 N 个链接」这类动作回执
+    @State private var openedNote: String = ""
     @State private var useWeb: Bool = true
     @State private var hostWindow: NSWindow?
     /// ScrollView 内内容的自然高度（与视口无关，所以不会形成反馈环）
@@ -250,6 +273,12 @@ struct AIPanelView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
+                        if !openedNote.isEmpty {
+                            Text(openedNote)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.green)
+                        }
+
                         if store.turns.isEmpty && pendingQuestion.isEmpty && errorText.isEmpty {
                             Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
                                 .font(.system(size: 11))
@@ -263,6 +292,7 @@ struct AIPanelView: View {
                                     .foregroundStyle(.secondary)
                                 MarkdownText(text: turn.answer)
                                     .font(.system(size: 11))
+                                if !turn.links.isEmpty { linkRows(turn.links) }
                                 // 只有真拿到检索结果才标来源：none/skipped 都不是「来源」
                                 if let label = Self.providerLabel(turn.provider) {
                                     Text("来源：" + label)
@@ -373,6 +403,46 @@ struct AIPanelView: View {
     /// 顶部输入行 + 分隔线 + 间距 + 底部内边距的固定高度（估多了只是多几像素空白，估少了会裁）
     private let chromeHeight: CGFloat = 74
 
+    /// 把服务端 sources 转成可点链接（去重、截断标题）
+    private static func links(from sources: [AISource]?) -> [AILink] {
+        var seen = Set<String>()
+        var out: [AILink] = []
+        for s in sources ?? [] {
+            guard let url = s.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !url.isEmpty, seen.insert(url).inserted else { continue }
+            let title = (s.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append(AILink(title: title.isEmpty ? url : title, url: url))
+        }
+        return Array(out.prefix(6))
+    }
+
+    /// 回答下方的链接行：点一下直接用系统默认浏览器打开（不占面板，也不需要用户复制粘贴）
+    @ViewBuilder
+    private func linkRows(_ links: [AILink]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(links) { link in
+                Button {
+                    if let u = URL(string: link.url) {
+                        NSLog("[AILink] 打开 %@", link.url)
+                        NSWorkspace.shared.open(u)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.up.right.square").font(.system(size: 9))
+                        Text(link.title)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help(link.url)
+            }
+        }
+        .padding(.top, 2)
+    }
+
     private func reportContentHeight(_ h: CGFloat) {
         guard abs(h - contentHeight) > 0.5 else { return }
         contentHeight = h
@@ -409,6 +479,7 @@ struct AIPanelView: View {
         pendingQuestion = q          // 失败时也保留问题文本，用户能看到自己问了什么
         question = ""
         errorText = ""
+        openedNote = ""
         isLoading = true
         updatePin()
 
@@ -459,7 +530,24 @@ struct AIPanelView: View {
                 pendingQuestion = ""
             } else {
                 // 答案立刻落库：面板收起不会丢这一轮
-                store.append(question: q, answer: trimmed, provider: parsed?.searchProvider ?? "")
+                let links = Self.links(from: parsed?.sources)
+                store.append(question: q, answer: trimmed,
+                             provider: parsed?.searchProvider ?? "", links: links)
+
+                // 模型判定的动作（只认 open + http(s)，服务端已限量 5 条）
+                let opens = (parsed?.actions ?? []).filter { $0.type == "open" }
+                if !opens.isEmpty {
+                    NSLog("[AIAction] 执行 %d 个打开动作", opens.count)
+                    for a in opens {
+                        if let u = URL(string: a.url) {
+                            NSLog("[AIAction] open %@", a.url)
+                            NSWorkspace.shared.open(u)
+                        }
+                    }
+                    openedNote = "已在浏览器打开 \(opens.count) 个链接"
+                } else {
+                    openedNote = ""
+                }
                 pendingQuestion = ""
                 failedQuestion = ""
             }
@@ -793,7 +881,13 @@ struct MarkdownText: View {
 
 
 // MARK: - 会话历史（跨窗口开关保留）
-private struct StoredTurn: Codable { let q: String; let a: String; let p: String }
+private struct StoredTurn: Codable {
+    let q: String
+    let a: String
+    let p: String
+    /// 旧数据没有这个字段 → 解码成 nil，保证历史不丢
+    let l: [AILink]?
+}
 
 @MainActor
 final class AIChatStore: ObservableObject {
@@ -805,8 +899,8 @@ final class AIChatStore: ObservableObject {
 
     private init() { load() }
 
-    func append(question: String, answer: String, provider: String) {
-        turns.append(AITurn(question: question, answer: answer, provider: provider))
+    func append(question: String, answer: String, provider: String, links: [AILink] = []) {
+        turns.append(AITurn(question: question, answer: answer, provider: provider, links: links))
         if turns.count > limit { turns.removeFirst(turns.count - limit) }
         save()
     }
@@ -816,11 +910,11 @@ final class AIChatStore: ObservableObject {
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: key),
               let arr = try? JSONDecoder().decode([StoredTurn].self, from: data) else { return }
-        turns = arr.map { AITurn(question: $0.q, answer: $0.a, provider: $0.p) }
+        turns = arr.map { AITurn(question: $0.q, answer: $0.a, provider: $0.p, links: $0.l ?? []) }
     }
 
     private func save() {
-        let arr = turns.map { StoredTurn(q: $0.question, a: $0.answer, p: $0.provider) }
+        let arr = turns.map { StoredTurn(q: $0.question, a: $0.answer, p: $0.provider, l: $0.links) }
         if let data = try? JSONEncoder().encode(arr) {
             UserDefaults.standard.set(data, forKey: key)
         }

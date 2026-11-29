@@ -25,6 +25,8 @@ struct ContentView: View {
     @ObservedObject var volumeManager = VolumeManager.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
+    /// 切页动画期间暂停「离场即关闭」的判定
+    @State private var hoverSuppressedUntil: Date = .distantPast
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
     @State private var gestureProgress: CGFloat = .zero
@@ -159,6 +161,10 @@ struct ContentView: View {
                                 }
                             }
                         }
+                    }
+                    .onChange(of: coordinator.currentView) { _, _ in
+                        // 切页动画期间指针可能短暂落在内容外，先别判离场
+                        hoverSuppressedUntil = Date().addingTimeInterval(0.5)
                     }
                     .onChange(of: vm.notchState) { _, newState in
                         if newState == .closed && isHovering {
@@ -358,11 +364,9 @@ struct ContentView: View {
                         AIPanelView()
                     }
                 }
-                .transition(
-                    .scale(scale: 0.8, anchor: .top)
-                    .combined(with: .opacity)
-                    .animation(.smooth(duration: 0.35))
-                )
+                // 只用淡入淡出：原来的 .scale(0.8) 会把内容缩到 80%，
+                // 鼠标停在底部标签处就会被「缩」进区域外 → onHover(false) → 自动收起
+                .transition(.opacity.animation(.smooth(duration: 0.2)))
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
                 .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
@@ -547,6 +551,10 @@ struct ContentView: View {
                 }
             }
         } else {
+            if Date() < hoverSuppressedUntil {
+                NSLog("[Hover] 切页刚发生，忽略这次离场")
+                return
+            }
             hoverTask = Task {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled else { return }
