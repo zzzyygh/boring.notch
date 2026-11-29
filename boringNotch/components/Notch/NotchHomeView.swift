@@ -7,8 +7,10 @@
 //
 
 import Combine
+import CoreGraphics
 import Defaults
 import SwiftUI
+import UserNotifications
 
 // MARK: - Music Player Components
 
@@ -418,6 +420,140 @@ struct VolumeControlView: View {
 
 // MARK: - Main View
 
+/// 喝水打卡 + 久未喝水提醒（仅在显示器唤醒时提醒）
+@MainActor
+final class WaterTracker: ObservableObject {
+    static let shared = WaterTracker()
+
+    @Published private(set) var todayCount: Int = 0
+    @Published private(set) var lastDrinkAt: Date?
+
+    /// 间隔与冷却都可调，先给一组保守默认值
+    var intervalSeconds: TimeInterval = 60 * 60        // 1 小时没喝 → 提醒
+    private let remindCooldown: TimeInterval = 15 * 60 // 15 分钟内不重复提醒
+
+    private let countKey = "waterTodayCount"
+    private let dayKey = "waterTodayDay"
+    private let lastKey = "waterLastDrinkAt"
+    private let remindedKey = "waterLastRemindedAt"
+    private var timer: Timer?
+    private var authorized = false
+
+    private init() {
+        load()
+        requestAuthorization()
+        // 一分钟看一次够了：只判断「够久了 + 屏幕亮着 + 没在冷却里」
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+            Task { @MainActor in WaterTracker.shared.tick() }
+        }
+    }
+
+    // MARK: - 打卡
+
+    func checkIn() {
+        todayCount += 1
+        lastDrinkAt = Date()
+        save()
+        dlog("[Water] 打卡 今日 %d 杯", todayCount)
+    }
+
+    var minutesSinceLast: Int? {
+        guard let last = lastDrinkAt else { return nil }
+        return Int(Date().timeIntervalSince(last) / 60)
+    }
+
+    // MARK: - 提醒
+
+    private func tick() {
+        rolloverIfNeeded()
+
+        guard let last = lastDrinkAt else {
+            // 今天还没打过卡：从今天 0 点算起，超过间隔也提醒
+            let startOfDay = Calendar.current.startOfDay(for: Date())
+            maybeRemind(since: startOfDay)
+            return
+        }
+        maybeRemind(since: last)
+    }
+
+    private func maybeRemind(since: Date) {
+        let elapsed = Date().timeIntervalSince(since)
+        guard elapsed >= intervalSeconds else { return }
+
+        // 只有显示器醒着才提醒
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else {
+            dlog("[Water] 该提醒，但显示器休眠，跳过")
+            return
+        }
+        if let r = UserDefaults.standard.object(forKey: remindedKey) as? Date,
+           Date().timeIntervalSince(r) < remindCooldown {
+            return
+        }
+        UserDefaults.standard.set(Date(), forKey: remindedKey)
+        post(elapsed: elapsed)
+    }
+
+    private func post(elapsed: TimeInterval) {
+        let mins = Int(elapsed / 60)
+        dlog("[Water] 提醒：距上次 %d 分钟", mins)
+        guard authorized else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "该喝水了 💧"
+        content.body = lastDrinkAt == nil
+            ? "今天还没打卡，先喝一杯吧（点刘海上的水滴记一次）"
+            : "距上次打卡已 \(mins) 分钟，喝一杯再继续"
+        content.sound = .default
+
+        let req = UNNotificationRequest(identifier: "water-\(Int(Date().timeIntervalSince1970))",
+                                        content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req) { err in
+            if let err { dlog("[Water] 通知发送失败：%@", err.localizedDescription) }
+        }
+    }
+
+    private func requestAuthorization() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in
+            Task { @MainActor in
+                self.authorized = ok
+                dlog("[Water] 通知授权 %d %@", ok ? 1 : 0, err?.localizedDescription ?? "")
+            }
+        }
+    }
+
+    // MARK: - 持久化
+
+    private func rolloverIfNeeded() {
+        let today = Self.dayString(Date())
+        if UserDefaults.standard.string(forKey: dayKey) != today {
+            todayCount = 0
+            UserDefaults.standard.set(today, forKey: dayKey)
+            save()
+            dlog("[Water] 跨天，杯数归零")
+        }
+    }
+
+    private static func dayString(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    private func load() {
+        let defaults = UserDefaults.standard
+        todayCount = defaults.integer(forKey: countKey)
+        if let ts = defaults.object(forKey: lastKey) as? Date { lastDrinkAt = ts }
+        rolloverIfNeeded()
+    }
+
+    private func save() {
+        let defaults = UserDefaults.standard
+        defaults.set(todayCount, forKey: countKey)
+        if let last = lastDrinkAt { defaults.set(last, forKey: lastKey) }
+        defaults.set(Self.dayString(Date()), forKey: dayKey)
+    }
+}
+
 struct NotchHomeView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var webcamManager = WebcamManager.shared
@@ -426,6 +562,7 @@ struct NotchHomeView: View {
     let albumArtNamespace: Namespace.ID
 
     // 首页底部快捷输入：回车即跳到 AI 页问答（AI 页保留下来看历史）
+    @ObservedObject private var water = WaterTracker.shared
     @State private var quickText: String = ""
     @State private var hostWindow: NSWindow?
     @FocusState private var quickFocused: Bool
@@ -502,6 +639,25 @@ struct NotchHomeView: View {
 
     private var quickAIInput: some View {
         HStack(spacing: 6) {
+            Button {
+                water.checkIn()
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "drop.fill").font(.system(size: 9))
+                    Text("\(water.todayCount)").font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(Color.cyan)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(Color.cyan.opacity(0.16))
+                )
+            }
+            .buttonStyle(.plain)
+            .help(water.lastDrinkAt == nil
+                  ? "喝水打卡（今天还没记）"
+                  : "喝水打卡（上次 \(water.minutesSinceLast ?? 0) 分钟前）")
+
             Image(systemName: "sparkles")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
