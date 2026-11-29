@@ -274,50 +274,7 @@ struct AIPanelView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(.secondary)
-                TextField("问点什么…", text: $question)
-                    .textFieldStyle(.plain)
-                    .focused($inputFocused)
-                    .disabled(isLoading)
-                    .onSubmit { Task { await send() } }
-                Button(action: { useWeb.toggle() }) {
-                    Image(systemName: useWeb ? "globe.badge.chevron.backward" : "globe")
-                        .foregroundStyle(useWeb ? Color.accentColor : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(useWeb ? "允许联网：由模型判断这条问题要不要真搜" : "不联网：只用模型自身知识")
-
-                Button(action: {
-                    AISettingsWindowController.shared.show()
-                }) {
-                    Image(systemName: "gearshape")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("AI 设置")
-
-                Button(action: {
-                    SharingStateManager.shared.aiPanelPinned = false
-                    vm.close()
-                }) {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("关闭")
-
-                if isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button("问") { Task { await send() } }
-                        .buttonStyle(.borderless)
-                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            Divider()
+        VStack(alignment: .leading, spacing: 6) {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
@@ -404,6 +361,49 @@ struct AIPanelView: View {
                 }
                 .onChange(of: isLoading) { _, loading in
                     if loading { withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) } }
+                }
+            }
+            Divider()
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.secondary)
+                TextField("问点什么…", text: $question)
+                    .textFieldStyle(.plain)
+                    .focused($inputFocused)
+                    .disabled(isLoading)
+                    .onSubmit { Task { await send() } }
+                Button(action: { useWeb.toggle() }) {
+                    Image(systemName: useWeb ? "globe.badge.chevron.backward" : "globe")
+                        .foregroundStyle(useWeb ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(useWeb ? "允许联网：由模型判断这条问题要不要真搜" : "不联网：只用模型自身知识")
+
+                Button(action: {
+                    AISettingsWindowController.shared.show()
+                }) {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("AI 设置")
+
+                Button(action: {
+                    SharingStateManager.shared.aiPanelPinned = false
+                    vm.close()
+                }) {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
+
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("问") { Task { await send() } }
+                        .buttonStyle(.borderless)
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
