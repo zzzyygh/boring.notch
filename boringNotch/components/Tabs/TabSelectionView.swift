@@ -52,6 +52,7 @@ struct TabSelectionView: View {
         .onAppear {
             let info = "count=\(tabs.count) labels=\(tabs.map { $0.label }.joined(separator: ","))"
             try? info.write(toFile: "/tmp/boring-tabs.txt", atomically: true, encoding: .utf8)
+            NSLog("[notchai] tabs %@", info)
         }
     }
 }
