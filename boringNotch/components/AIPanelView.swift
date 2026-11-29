@@ -59,7 +59,8 @@ enum PanelHeightCoordinator {
     /// 缩小的时机很关键：面板底边往上一收，鼠标若正落在被收掉的那一段，
     /// SwiftUI 立刻判定 onHover(false)，100ms 后把面板关掉（表现为「切页时抽一下然后自己消失」）。
     /// 所以缩小前先看指针在不在新范围内，不在就挂起，等指针移开再收。
-    static func apply(contentHeight: CGFloat, vm: BoringViewModel, window: NSWindow?) {
+    /// force=true：切页时用。此时 ContentView 已抑制「离场即关闭」，可以直接收缩。
+    static func apply(contentHeight: CGFloat, vm: BoringViewModel, window: NSWindow?, force: Bool = false) {
         guard vm.notchState == .open else { return }
         let target = max(panelBaselineHeight, min(contentHeight, maxPanelContentHeight))
         guard abs(target - vm.notchSize.height) > 0.5 else { clearPending(); return }
@@ -68,7 +69,7 @@ enum PanelHeightCoordinator {
             clearPending()
             dlog("[PanelHeight] 撑高 %.0f -> %.0f", vm.notchSize.height, target)
             setHeight(target, vm: vm, window: window)
-        } else if canShrinkSafely(to: target, window: window) {
+        } else if force || canShrinkSafely(to: target, window: window) {
             dlog("[PanelHeight] 收回到 %.0f", target)
             setHeight(target, vm: vm, window: window)
             clearPending()
@@ -127,9 +128,11 @@ enum PanelHeightCoordinator {
     }
 
     private static func setHeight(_ content: CGFloat, vm: BoringViewModel, window: NSWindow?) {
-        // 不做动画：高度动画和内容重排叠加时，画面会先下沉、上半截露空再填回来。
-        // 直接换尺寸，黑色形状本身没有过渡，看起来是「一次到位」。
-        vm.setPanelContentHeight(content)
+        // 内容已经钉在顶部，动画不会再出现「下沉/露空」，所以给回非线性手感。
+        // 曲线与打开时的 spring 同族，切换时不突兀。
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.86, blendDuration: 0)) {
+            vm.setPanelContentHeight(content)
+        }
         resizeWindow(toContentHeight: content, window: window)
     }
 
@@ -149,8 +152,8 @@ enum PanelHeightCoordinator {
 
         dlog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f）", w.frame.height, target, content)
         if shrinking {
-            // 缩短时等形状动画收完再收窗口，否则动画中途内容会被裁
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
+            // 等形状的 spring 收完再收窗口，否则动画中途内容会被裁
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.setFrame(f, display: true) }
         } else {
             w.setFrame(f, display: true)
         }

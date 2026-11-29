@@ -643,8 +643,11 @@ struct NotchHomeView: View {
         .transition(.opacity)
         .background(WindowProbe { hostWindow = $0 })
         .onAppear {
-            // 打开高度本身已经含快捷输入条的空间（openNotchSize），这里不用再调高度，
-            // 否则会和打开时的弹簧动画叠加，看起来像「先撑开再跳一下」
+            // 从 AI 长回答切回来时要收回高度：force=true 是因为切页期间已抑制「离场即关闭」
+            if coordinator.currentView == .home && vm.notchState == .open {
+                PanelHeightCoordinator.apply(
+                    contentHeight: panelBaselineHeight, vm: vm, window: hostWindow, force: true)
+            }
             focusQuickInput()
         }
         .onDisappear {
