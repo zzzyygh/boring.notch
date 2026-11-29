@@ -28,6 +28,10 @@ struct AIPanelView: View {
     @State private var errorText: String = ""
     @State private var isLoading: Bool = false
 
+    /// 本地服务目录（内含 server.js）。可在 defaults 里改。
+    @AppStorage("aiServiceDir") private var aiServiceDir: String =
+        "/Users/zzzyy/Developer/MINIMAX/.work/notch-ai"
+
     private let endpoint = URL(string: "http://127.0.0.1:47821/api/ask")!
 
     var body: some View {
@@ -79,6 +83,8 @@ struct AIPanelView: View {
         answer = ""
         defer { isLoading = false }
 
+        await ensureService()
+
         do {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "POST"
@@ -102,6 +108,40 @@ struct AIPanelView: View {
             errorText = "连不上本地服务，先启动：cd .work/notch-ai && ./start.sh"
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+
+    // MARK: - 本地服务自启
+    /// 探活 http://127.0.0.1:47821/health；没起来就用 Process 拉起 server.js。
+    private func ensureService() async {
+        if await healthOK() { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = [
+            "-lc",
+            "cd '\(aiServiceDir)' && (node server.js >>/tmp/notch-ai.log 2>&1 &)"
+        ]
+        do {
+            try proc.run()
+        } catch {
+            return
+        }
+        // 给 node 一点启动时间，最多等 3 秒
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if await healthOK() { return }
+        }
+    }
+
+    private func healthOK() async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:47821/health") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
         }
     }
 }
