@@ -431,6 +431,9 @@ struct CheckinWidget: Codable, Identifiable, Hashable {
     var remindEveryMinutes: Int?   // nil 或 0 = 不提醒
     var remindText: String
     var resetDaily: Bool
+    /// 静默时段（小时，24 制；如 23 与 8 表示 23:00–08:00 不提醒）
+    var quietStartHour: Int? = nil
+    var quietEndHour: Int? = nil
     var count: Int = 0
     var lastAt: Date? = nil
 }
@@ -453,16 +456,20 @@ final class WidgetStore: ObservableObject {
     private let dayKey = "checkinWidgetsDay"
     private let remindersKey = "oneShotReminders"
     private let remindedKey = "widgetLastReminded"
+    private let activeKey = "widgetActiveSeconds"
+    private var activeSeconds: [String: TimeInterval] = [:]
     private var timer: Timer?
     private var authorized = false
 
     static let waterDefault = CheckinWidget(
         id: "water", title: "喝水", glyph: "💧", unit: "杯", goal: 8,
-        remindEveryMinutes: 60, remindText: "该喝水了", resetDaily: true)
+        remindEveryMinutes: 60, remindText: "该喝水了", resetDaily: true,
+        quietStartHour: 23, quietEndHour: 8)
 
     private init() {
         if !loadWidgets() { widgets = [Self.waterDefault] }
         loadReminders()
+        loadActive()
         rollover()
         requestAuth()
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
@@ -476,6 +483,8 @@ final class WidgetStore: ObservableObject {
         guard let i = widgets.firstIndex(where: { $0.id == id }) else { return }
         widgets[i].count += 1
         widgets[i].lastAt = Date()
+        activeSeconds[id] = 0
+        saveActive()
         saveWidgets()
         dlog("[Widget] 打卡 %@ 今日 %d/%d", id, widgets[i].count, widgets[i].goal)
     }
@@ -507,20 +516,45 @@ final class WidgetStore: ObservableObject {
 
     // MARK: - 心跳
 
+    /// 心跳：只累计「屏幕亮着且未锁屏」的时间。
+    /// 之前用自然时间算「多久没喝」，睡一觉醒来就变成 8 小时没喝——这才是最草率的地方。
     private func tick() {
         rollover()
-        for w in widgets { maybeRemind(w) }
+
+        let awake = CGDisplayIsAsleep(CGMainDisplayID()) == 0
+        let unlocked = !isScreenLocked()
+
+        for i in widgets.indices {
+            let w = widgets[i]
+            guard let every = w.remindEveryMinutes, every > 0 else { continue }
+            guard w.count < max(1, w.goal) else { continue }        // 今天已经达标，别催
+            guard awake, unlocked else { continue }                 // 睡眠/锁屏：不计时也不提醒
+            guard !inQuietHours(w) else { continue }                // 静默时段
+
+            activeSeconds[w.id, default: 0] += 30
+            guard activeSeconds[w.id, default: 0] >= Double(every) * 60 else { continue }
+
+            activeSeconds[w.id] = 0
+            if let last = lastRemindedOn(w.id), Date().timeIntervalSince(last) < 5 * 60 { continue }
+            markReminded(w.id)
+            dlog("[Widget] 提醒 %@（活跃累计 %d 分钟）", w.id, every)
+            notify(title: w.remindText,
+                   body: "\(w.title) \(w.count)/\(w.goal)\(w.unit) · 活跃 \(every) 分钟未记",
+                   widgetId: w.id)
+        }
+        saveActive()
         fireDueReminders()
     }
 
-    private func maybeRemind(_ w: CheckinWidget) {
-        guard let every = w.remindEveryMinutes, every > 0 else { return }
-        let base = w.lastAt ?? Calendar.current.startOfDay(for: Date())
-        guard Date().timeIntervalSince(base) >= Double(every) * 60 else { return }
-        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }   // 只在亮屏时提醒
-        if let last = lastRemindedOn(w.id), Date().timeIntervalSince(last) < 15 * 60 { return }
-        markReminded(w.id)
-        notify(title: w.remindText, body: "\(w.title) \(w.count)/\(w.goal)\(w.unit)，点刘海记一次")
+    private func isScreenLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    }
+
+    private func inQuietHours(_ w: CheckinWidget) -> Bool {
+        guard let s = w.quietStartHour, let e = w.quietEndHour, s != e else { return false }
+        let hour = Calendar.current.component(.hour, from: Date())
+        return s < e ? (hour >= s && hour < e) : (hour >= s || hour < e)
     }
 
     private func fireDueReminders() {
@@ -535,21 +569,36 @@ final class WidgetStore: ObservableObject {
 
     // MARK: - 通知
 
-    private func notify(title: String, body: String) {
+    private func notify(title: String, body: String, widgetId: String? = nil) {
         dlog("[Widget] 通知：%@ / %@", title, body)
         guard authorized else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        if let widgetId {
+            // 通知上直接给一个「我已完成」按钮，点掉就算打卡，不用再去够刘海
+            content.categoryIdentifier = Self.checkinCategory
+            content.userInfo = ["widgetId": widgetId]
+        }
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { err in
             if let err { dlog("[Widget] 通知失败：%@", err.localizedDescription) }
         }
     }
 
+    static let checkinCategory = "WIDGET_CHECKIN"
+
     private func requestAuth() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in
+        let center = UNUserNotificationCenter.current()
+        let action = UNNotificationAction(identifier: "checkin", title: "我已完成", options: [])
+        let category = UNNotificationCategory(identifier: Self.checkinCategory,
+                                              actions: [action],
+                                              intentIdentifiers: [],
+                                              options: [])
+        center.setNotificationCategories([category])
+        center.delegate = NotifDelegate.shared
+        center.requestAuthorization(options: [.alert, .sound]) { ok, err in
             Task { @MainActor in
                 self.authorized = ok
                 dlog("[Widget] 通知授权 %d %@", ok ? 1 : 0, err?.localizedDescription ?? "")
@@ -603,6 +652,14 @@ final class WidgetStore: ObservableObject {
         }
     }
 
+    private func saveActive() {
+        UserDefaults.standard.set(activeSeconds, forKey: activeKey)
+    }
+
+    private func loadActive() {
+        activeSeconds = (UserDefaults.standard.dictionary(forKey: activeKey) as? [String: TimeInterval]) ?? [:]
+    }
+
     private func loadReminders() {
         guard let data = UserDefaults.standard.data(forKey: remindersKey),
               let arr = try? JSONDecoder().decode([OneShotReminder].self, from: data) else { return }
@@ -613,6 +670,28 @@ final class WidgetStore: ObservableObject {
         if let data = try? JSONEncoder().encode(reminders) {
             UserDefaults.standard.set(data, forKey: remindersKey)
         }
+    }
+}
+
+/// 处理通知上的「我已完成」按钮
+final class NotifDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotifDelegate()
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                               didReceive response: UNNotificationResponse,
+                               withCompletionHandler done: @escaping () -> Void) {
+        if response.actionIdentifier == "checkin",
+           let id = response.notification.request.content.userInfo["widgetId"] as? String {
+            Task { @MainActor in WidgetStore.shared.checkIn(id) }
+        }
+        done()
+    }
+
+    /// app 在前台时也把横幅显示出来，否则「提醒」只在通知中心里躺着
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                               willPresent notification: UNNotification,
+                               withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound])
     }
 }
 

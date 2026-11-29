@@ -205,6 +205,8 @@ struct AIAction: Decodable {
     let remindEveryMinutes: Int?
     let remindText: String?
     let resetDaily: Bool?
+    let quietStartHour: Int?
+    let quietEndHour: Int?
 }
 
 struct AIResponse: Decodable {
@@ -652,7 +654,9 @@ struct AIPanelView: View {
                                 goal: max(1, min(99, a.goal ?? 1)),
                                 remindEveryMinutes: a.remindEveryMinutes,
                                 remindText: a.remindText ?? title,
-                                resetDaily: a.resetDaily ?? true)
+                                resetDaily: a.resetDaily ?? true,
+                                quietStartHour: a.quietStartHour,
+                                quietEndHour: a.quietEndHour)
                             WidgetStore.shared.upsert(spec)
                             notes.append("首页加了「\(title)」打卡")
                         }
