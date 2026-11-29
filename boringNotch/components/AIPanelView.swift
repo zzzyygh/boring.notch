@@ -143,8 +143,16 @@ enum PanelHeightCoordinator {
         }
     }
 
-    private static func resizeWindow(toContentHeight content: CGFloat, window w: NSWindow?) {
-        guard let w, let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
+    /// WindowProbe 有时还没回调（视图刚插入），兜底从 NSApp 里找刘海窗口
+    private static func notchWindow(_ candidate: NSWindow?) -> NSWindow? {
+        if let candidate { return candidate }
+        let found = NSApp.windows.first { $0 is BoringNotchSkyLightWindow }
+        if found == nil { dlog("[PanelHeight] NSApp 里也找不到刘海窗口（共 %d 个窗口）", NSApp.windows.count) }
+        return found
+    }
+
+    private static func resizeWindow(toContentHeight content: CGFloat, window candidate: NSWindow?) {
+        guard let w = notchWindow(candidate), let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
             dlog("[PanelHeight] 拿不到窗口/屏幕，跳过 reshape")
             return
         }
