@@ -31,6 +31,10 @@ struct AIPanelView: View {
     @FocusState private var inputFocused: Bool
     @State private var useWeb: Bool = false
 
+    /// 本地服务目录（内含 server.js），自启时用
+    @AppStorage("aiServiceDir") private var aiServiceDir: String =
+        "/Users/zzzyy/Developer/MINIMAX/.work/notch-ai"
+
     private let endpoint = URL(string: "http://127.0.0.1:47821/api/ask")!
 
     var body: some View {
