@@ -48,6 +48,10 @@ struct AIPanelView: View {
     @State private var failedQuestion: String = ""
     @State private var useWeb: Bool = true
     @State private var hostWindow: NSWindow?
+    /// ScrollView 内内容的自然高度（与视口无关，所以不会形成反馈环）
+    @State private var contentHeight: CGFloat = 0
+    /// 已经申请过的面板高度，避免重复 setFrame
+    @State private var appliedHeight: CGFloat = 0
 
     /// 本地服务目录（内含 server.js），自启时用
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
@@ -170,6 +174,14 @@ struct AIPanelView: View {
                         Color.clear.frame(height: 1).id("aiBottom")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        // ScrollView 的内容按理想高度布局，这里量到的就是「全文需要多高」
+                        GeometryReader { g in
+                            Color.clear
+                                .onAppear { reportContentHeight(g.size.height) }
+                                .onChange(of: g.size.height) { _, h in reportContentHeight(h) }
+                        }
+                    )
                 }
                 .onChange(of: store.turns.last?.id) { _, _ in
                     withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) }
@@ -201,14 +213,73 @@ struct AIPanelView: View {
         }
         .onDisappear {
             SharingStateManager.shared.aiPanelPinned = false
+            resetPanelHeight()          // 切页/收起后回到默认高度，别把窗口留在长高状态
         }
+        .onChange(of: vm.notchState) { _, state in
+            if state == .closed { resetPanelHeight() }
+        }
+        .onChange(of: hostWindow) { _, _ in applyPanelHeight() }
         .onChange(of: question) { _, _ in updatePin() }
         .onChange(of: isLoading) { _, _ in updatePin() }
         .onChange(of: errorText) { _, _ in updatePin() }
     }
 
-    // 面板尺寸固定（openNotchSize 640×190）；长回答靠滚动查看。
-    // 曾尝试在视图层改 window frame，会与窗口层脱节（圆角被裁、切页卡顿），已回退。
+    // MARK: - 自适应高度
+    // 高度是三层联动的：vm.notchSize（裁剪/形状） + 窗口 frame（内容上限） + ContentView 的 maxHeight。
+    // 只改视图层会脱节（内容被裁、圆角丢失），所以这里三层一起改：先量内容高度，
+    // 再给 viewModel 设新高度，最后按「上沿贴屏幕顶」重设窗口 frame。
+
+    /// 顶部输入行 + 分隔线 + 间距 + 底部内边距的固定高度（估多了只是多几像素空白，估少了会裁）
+    private let chromeHeight: CGFloat = 74
+
+    private func reportContentHeight(_ h: CGFloat) {
+        guard abs(h - contentHeight) > 0.5 else { return }
+        contentHeight = h
+        NSLog("[AIPanel] 内容自然高度 %.1f", h)
+        applyPanelHeight()
+    }
+
+    private func applyPanelHeight() {
+        guard vm.notchState == .open, contentHeight > 0 else { return }
+        let target = min(max(contentHeight + chromeHeight, openNotchSize.height), maxPanelContentHeight)
+        guard abs(target - appliedHeight) > 0.5 else { return }
+        appliedHeight = target
+        NSLog("[AIPanel] 申请面板高度 %.0f（内容 %.0f）", target, contentHeight)
+        withAnimation(.smooth(duration: 0.22)) { vm.setPanelContentHeight(target) }
+        resizeWindow(toContentHeight: target)
+    }
+
+    private func resetPanelHeight() {
+        guard appliedHeight > 0 else { return }
+        appliedHeight = 0
+        contentHeight = 0
+        vm.setPanelContentHeight(openNotchSize.height)
+        resizeWindow(toContentHeight: openNotchSize.height)
+    }
+
+    /// 窗口上沿固定在屏幕顶端，高度变了要同时改高度和 origin.y，否则会往下掉
+    private func resizeWindow(toContentHeight content: CGFloat) {
+        guard let w = hostWindow, let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
+            NSLog("[AIPanel] 拿不到窗口/屏幕，跳过 reshape")
+            return
+        }
+        let target = content + shadowPadding
+        guard abs(w.frame.height - target) > 0.5 else { return }
+
+        var f = w.frame
+        let shrinking = target < f.height
+        f.size.height = target
+        f.origin.y = screenFrame.maxY - target
+        f.origin.x = screenFrame.midX - f.size.width / 2
+
+        NSLog("[AIPanel] 窗口高度 %.0f -> %.0f", w.frame.height, target)
+        if shrinking {
+            // 缩短时等形状动画收完再收窗口，否则动画中途内容会被裁
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
+        } else {
+            w.setFrame(f, display: true)
+        }
+    }
 
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
     private func updatePin() {

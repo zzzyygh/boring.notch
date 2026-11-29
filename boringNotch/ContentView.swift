@@ -203,7 +203,12 @@ struct ContentView: View {
             }
         }
         .padding(.bottom, 8)
-        .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
+        // 打开态按 vm.notchSize 走（AI 页会临时长高）；关闭态沿用窗口固定尺寸
+        .frame(
+            maxWidth: windowSize.width,
+            maxHeight: vm.notchState == .open ? vm.notchSize.height + shadowPadding : windowSize.height,
+            alignment: .top
+        )
         .compositingGroup()
         .scaleEffect(
             x: gestureScale,

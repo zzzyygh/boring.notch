@@ -189,6 +189,15 @@ class BoringViewModel: NSObject, ObservableObject {
         return false
     }
 
+    /// 打开态下临时改内容区高度（AI 长回答需要），夹在默认高度与上限之间。
+    /// 关闭/切页由调用方重置成 openNotchSize。
+    func setPanelContentHeight(_ height: CGFloat) {
+        guard notchState == .open else { return }
+        let clamped = max(openNotchSize.height, min(height, maxPanelContentHeight))
+        guard abs(clamped - notchSize.height) > 0.5 else { return }
+        notchSize = CGSize(width: notchSize.width, height: clamped)
+    }
+
     func open() {
         self.notchSize = openNotchSize
         self.notchState = .open
