@@ -30,7 +30,7 @@ jobs:
           xcodebuild -resolvePackageDependencies -project boringNotch.xcodeproj -scheme boringNotch \
             || xcodebuild -resolvePackageDependencies -project boringNotch.xcodeproj
 
-      - name: Build (no code signing)
+      - name: Build (ad-hoc signed, entitlements kept)
         run: |
           set -o pipefail
           xcodebuild \
@@ -39,26 +39,25 @@ jobs:
             -configuration Release \
             SYMROOT="$PWD/out" \
             OBJROOT="$PWD/obj" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=YES \
+            CODE_SIGNING_ALLOWED=YES \
             DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             build 2>&1 | tail -80
 
-      - name: Ad-hoc sign
+      - name: Verify signature and entitlements
         run: |
           APP=$(find out/Release -maxdepth 1 -name "*.app" | head -1)
           if [ -z "$APP" ]; then echo "没有找到 .app"; ls -R out | head -40; exit 1; fi
           echo "APP=$APP"
-
-          if [ -d "$APP/Contents/XPCServices" ]; then
-            find "$APP/Contents/XPCServices" -maxdepth 1 -name "*.xpc" -print -exec codesign --force --deep --sign - {} \; || true
-          fi
-
-          # 不带 entitlements 重签：等于去掉沙盒，本地个人使用更省事
-          codesign --force --deep --sign - "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | head -20
-          echo "== 结构 =="; ls "$APP/Contents" | head
+          echo "== 主程序 entitlements =="
+          codesign -d --entitlements - "$APP" 2>&1 | head -30
+          echo "== XPC helper entitlements =="
+          codesign -d --entitlements - "$APP/Contents/XPCServices/BoringNotchXPCHelper.xpc" 2>&1 | head -20
+          echo "== 沙盒是否在 =="
+          codesign -d --entitlements - "$APP" 2>&1 | grep -c "app-sandbox" || true
 
       - name: Package
         run: |
