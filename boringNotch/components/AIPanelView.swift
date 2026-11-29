@@ -55,6 +55,17 @@ struct AIPanelView: View {
 
     private let endpoint = URL(string: "http://127.0.0.1:47821/api/ask")!
 
+    /// 服务端把「跳过检索」标成 skipped、失败标成 none，这些都不该显示成来源
+    static func providerLabel(_ p: String) -> String? {
+        switch p {
+        case "tavily": return "Tavily"
+        case "bing": return "必应"
+        case "": return nil
+        case "none", "skipped": return nil
+        default: return p
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -70,7 +81,7 @@ struct AIPanelView: View {
                         .foregroundStyle(useWeb ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(useWeb ? "联网已开启" : "联网已关闭")
+                .help(useWeb ? "允许联网：由模型判断这条问题要不要真搜" : "不联网：只用模型自身知识")
 
                 Button(action: {
                     AISettingsWindowController.shared.show()
@@ -116,8 +127,9 @@ struct AIPanelView: View {
                                     .foregroundStyle(.secondary)
                                 MarkdownText(text: turn.answer)
                                     .font(.system(size: 11))
-                                if !turn.provider.isEmpty && turn.provider != "none" {
-                                    Text("来源：" + turn.provider)
+                                // 只有真拿到检索结果才标来源：none/skipped 都不是「来源」
+                                if let label = Self.providerLabel(turn.provider) {
+                                    Text("来源：" + label)
                                         .font(.system(size: 9))
                                         .foregroundStyle(.tertiary)
                                 }
