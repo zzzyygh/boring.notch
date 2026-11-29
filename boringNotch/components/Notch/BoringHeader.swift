@@ -16,15 +16,6 @@ struct BoringHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack {
-                if vm.notchState == .open {
-                    Button(action: { coordinator.currentView = .ai }) {
-                        Image(systemName: "sparkles")
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .help("AI 助手")
-                }
                 if (!tvm.isEmpty || coordinator.alwaysShowTabs) && Defaults[.boringShelf] {
                     TabSelectionView()
                 } else if vm.notchState == .open {
