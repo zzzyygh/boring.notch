@@ -215,6 +215,9 @@ struct ContentView: View {
             maxHeight: vm.notchState == .open ? vm.notchSize.height + shadowPadding : windowSize.height,
             alignment: .top
         )
+        // 窗口比内容高时（自适应长高/回落期间）必须把内容钉在顶部：
+        // 否则 NSHostingView 会把它垂直居中，表现为「整体下沉、上半截消失、再填回来」
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .compositingGroup()
         .scaleEffect(
             x: gestureScale,
