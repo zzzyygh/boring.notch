@@ -241,6 +241,8 @@ struct AIPanelView: View {
     @State private var contentHeight: CGFloat = 0
     /// 已经申请过的面板高度，避免重复 setFrame
     @State private var appliedHeight: CGFloat = 0
+    /// 窗口对象还没到手时最多重试几次（AI 页 onAppear 早于视图挂到窗口上）
+    @State private var windowRetries: Int = 0
 
     /// 本地服务目录（内含 server.js），自启时用
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
@@ -423,7 +425,12 @@ struct AIPanelView: View {
         .onChange(of: vm.notchState) { _, state in
             if state == .closed { resetPanelHeight() }
         }
-        .onChange(of: hostWindow) { _, _ in applyPanelHeight() }
+        .onChange(of: hostWindow) { _, w in
+            guard w != nil else { return }
+            appliedHeight = 0      // 窗口刚到手，允许用同一目标高度再申请一次（否则会被去重挡掉）
+            windowRetries = 0
+            applyPanelHeight()
+        }
         .onChange(of: question) { _, _ in updatePin() }
         .onChange(of: isLoading) { _, _ in updatePin() }
         .onChange(of: errorText) { _, _ in updatePin() }
@@ -503,6 +510,14 @@ struct AIPanelView: View {
 
     private func applyPanelHeight() {
         guard vm.notchState == .open, contentHeight > 0 else { return }
+        if hostWindow == nil {
+            // 视图刚插入、WindowProbe 还没回调：隔一小会儿再来，别静默放弃
+            guard windowRetries < 6 else { return }
+            windowRetries += 1
+            dlog("[AIPanel] 还没有窗口，第 %d 次重试", windowRetries)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { applyPanelHeight() }
+            return
+        }
         let target = min(max(contentHeight + chromeHeight, panelBaselineHeight), maxPanelContentHeight)
         guard abs(target - appliedHeight) > 0.5 else { return }
         appliedHeight = target
