@@ -425,14 +425,94 @@ struct NotchHomeView: View {
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     let albumArtNamespace: Namespace.ID
 
+    // 首页底部快捷输入：回车即跳到 AI 页问答（AI 页保留下来看历史）
+    @State private var quickText: String = ""
+    @State private var hostWindow: NSWindow?
+    @FocusState private var quickFocused: Bool
+
+    /// 快捷输入条占用的高度（内容区从 190 长到 226）
+    private let quickBarHeight: CGFloat = 36
+
     var body: some View {
         Group {
             if !coordinator.firstLaunch {
-                mainContent
+                VStack(spacing: 0) {
+                    mainContent
+                    quickAIInput
+                }
             }
         }
         // simplified: use a straightforward opacity transition
         .transition(.opacity)
+        .background(WindowProbe { hostWindow = $0 })
+        .onAppear {
+            if coordinator.currentView == .home { applyHeight() }
+        }
+        .onDisappear {
+            if coordinator.currentView == .home {
+                PanelHeightCoordinator.reset(vm: vm, window: hostWindow)
+            }
+        }
+        .onChange(of: vm.notchState) { _, state in
+            if state == .closed { PanelHeightCoordinator.reset(vm: vm, window: hostWindow) }
+        }
+        .onChange(of: hostWindow) { _, _ in
+            if coordinator.currentView == .home, vm.notchState == .open { applyHeight() }
+        }
+    }
+
+    private func applyHeight() {
+        PanelHeightCoordinator.apply(
+            contentHeight: openNotchSize.height + quickBarHeight,
+            vm: vm,
+            window: hostWindow
+        )
+    }
+
+    private func submitQuick() {
+        let t = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        NSLog("[HomeAI] 快捷提问 %d 字，切到 AI 页", t.count)
+        AIQuickSubmit.shared.queue(t)
+        quickText = ""
+        quickFocused = false
+        withAnimation(.smooth(duration: 0.25)) { coordinator.currentView = .ai }
+    }
+
+    private var quickAIInput: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            TextField("问 AI，回车发送", text: $quickText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .focused($quickFocused)
+                .onSubmit { submitQuick() }
+            if quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("AI")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            } else {
+                Button("问") { submitQuick() }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(quickFocused ? 0.10 : 0.06))
+        )
+        .padding(.top, 8)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // 面板默认不是 key window，点一下才拿得到键盘焦点
+            NSApp.activate(ignoringOtherApps: true)
+            hostWindow?.makeKey()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { quickFocused = true }
+        }
     }
 
     private var shouldShowCamera: Bool {

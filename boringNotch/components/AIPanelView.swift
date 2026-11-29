@@ -12,6 +12,64 @@ import SwiftUI
 // MARK: - AI 面板
 // 调用本机 notch-ai 服务（.work/notch-ai/server.js）。
 // 放在 ContentView.swift 内是为了不手改 .xcodeproj 的 target 文件列表。
+/// 首页快捷输入 → AI 页的一次性交接（避免两处各写一套发送逻辑）
+@MainActor
+final class AIQuickSubmit: ObservableObject {
+    static let shared = AIQuickSubmit()
+    private var queued: String?
+
+    func queue(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        queued = t.isEmpty ? nil : t
+    }
+
+    func take() -> String? {
+        defer { queued = nil }
+        return queued
+    }
+}
+
+/// 面板高度必须「视图层 + 窗口层」一起改：只改 vm.notchSize 会被窗口高度裁掉，
+/// 只改窗口则会和 NotchShape 的圆角对不上。窗口上沿固定贴屏幕顶端。
+@MainActor
+enum PanelHeightCoordinator {
+
+    static func apply(contentHeight: CGFloat, vm: BoringViewModel, window: NSWindow?) {
+        guard vm.notchState == .open else { return }
+        let target = max(openNotchSize.height, min(contentHeight, maxPanelContentHeight))
+        vm.setPanelContentHeight(target)
+        resizeWindow(toContentHeight: target, window: window)
+    }
+
+    static func reset(vm: BoringViewModel, window: NSWindow?) {
+        vm.setPanelContentHeight(openNotchSize.height)
+        resizeWindow(toContentHeight: openNotchSize.height, window: window)
+    }
+
+    private static func resizeWindow(toContentHeight content: CGFloat, window w: NSWindow?) {
+        guard let w, let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
+            NSLog("[PanelHeight] 拿不到窗口/屏幕，跳过 reshape")
+            return
+        }
+        let target = content + shadowPadding
+        guard abs(w.frame.height - target) > 0.5 else { return }
+
+        var f = w.frame
+        let shrinking = target < f.height
+        f.size.height = target
+        f.origin.y = screenFrame.maxY - target
+        f.origin.x = screenFrame.midX - f.size.width / 2
+
+        NSLog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f）", w.frame.height, target, content)
+        if shrinking {
+            // 缩短时等形状动画收完再收窗口，否则动画中途内容会被裁
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
+        } else {
+            w.setFrame(f, display: true)
+        }
+    }
+}
+
 struct AIMessage: Codable {
     let role: String
     let content: String
@@ -43,6 +101,7 @@ struct AIPanelView: View {
     @State private var isLoading: Bool = false
     @FocusState private var inputFocused: Bool
     @ObservedObject private var store = AIChatStore.shared
+    @ObservedObject private var coordinator = BoringViewCoordinator.shared
     @EnvironmentObject private var vm: BoringViewModel
     @State private var pendingQuestion: String = ""
     @State private var failedQuestion: String = ""
@@ -204,6 +263,11 @@ struct AIPanelView: View {
         .onAppear {
             // 刚进 AI 页不算“正在使用”，仍然允许鼠标移开后自动收起
             updatePin()
+            applyPanelHeight()          // 历史里的长回答，进来就按内容高度撑开
+            if let queued = AIQuickSubmit.shared.take() {
+                question = queued
+                Task { await send() }
+            }
             // 切到 AI 页直接可输入：先激活 app，再让面板成为 key window，最后抢焦点
             NSApp.activate(ignoringOtherApps: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -213,7 +277,8 @@ struct AIPanelView: View {
         }
         .onDisappear {
             SharingStateManager.shared.aiPanelPinned = false
-            resetPanelHeight()          // 切页/收起后回到默认高度，别把窗口留在长高状态
+            // 只在还停在 AI 页时才复位：切页时新页面可能已经先按自己的高度铺好了
+            if coordinator.currentView == .ai { resetPanelHeight() }
         }
         .onChange(of: vm.notchState) { _, state in
             if state == .closed { resetPanelHeight() }
@@ -257,28 +322,8 @@ struct AIPanelView: View {
         resizeWindow(toContentHeight: openNotchSize.height)
     }
 
-    /// 窗口上沿固定在屏幕顶端，高度变了要同时改高度和 origin.y，否则会往下掉
     private func resizeWindow(toContentHeight content: CGFloat) {
-        guard let w = hostWindow, let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
-            NSLog("[AIPanel] 拿不到窗口/屏幕，跳过 reshape")
-            return
-        }
-        let target = content + shadowPadding
-        guard abs(w.frame.height - target) > 0.5 else { return }
-
-        var f = w.frame
-        let shrinking = target < f.height
-        f.size.height = target
-        f.origin.y = screenFrame.maxY - target
-        f.origin.x = screenFrame.midX - f.size.width / 2
-
-        NSLog("[AIPanel] 窗口高度 %.0f -> %.0f", w.frame.height, target)
-        if shrinking {
-            // 缩短时等形状动画收完再收窗口，否则动画中途内容会被裁
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
-        } else {
-            w.setFrame(f, display: true)
-        }
+        PanelHeightCoordinator.apply(contentHeight: content, vm: vm, window: hostWindow)
     }
 
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
