@@ -109,6 +109,9 @@ class BoringNotchSkyLightWindow: NSPanel {
     
     private var observers: Set<AnyCancellable> = []
     
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool {
+        // 只有 AI 页需要键盘输入；其它页面保持不抢焦点
+        BoringViewCoordinator.shared.currentView == .ai
+    }
     override var canBecomeMain: Bool { false }
 }
