@@ -420,117 +420,165 @@ struct VolumeControlView: View {
 
 // MARK: - Main View
 
-/// 喝水打卡 + 久未喝水提醒（仅在显示器唤醒时提醒）
+/// 一个「打卡类小组件」的声明式定义：AI 只填参数，渲染、计数、提醒都由 app 负责。
+/// 想加新东西（喝水/伸展/番茄钟）不用改代码，让 AI 发一条 widget 动作即可。
+struct CheckinWidget: Codable, Identifiable, Hashable {
+    var id: String
+    var title: String
+    var glyph: String          // emoji 或 SF Symbol 名
+    var unit: String
+    var goal: Int
+    var remindEveryMinutes: Int?   // nil 或 0 = 不提醒
+    var remindText: String
+    var resetDaily: Bool
+    var count: Int = 0
+    var lastAt: Date? = nil
+}
+
+/// 一次性定时提醒（「半小时后提醒我喝水」）
+struct OneShotReminder: Codable, Identifiable, Hashable {
+    var id: String
+    var text: String
+    var dueAt: Date
+}
+
 @MainActor
-final class WaterTracker: ObservableObject {
-    static let shared = WaterTracker()
+final class WidgetStore: ObservableObject {
+    static let shared = WidgetStore()
 
-    @Published private(set) var todayCount: Int = 0
-    @Published private(set) var lastDrinkAt: Date?
+    @Published private(set) var widgets: [CheckinWidget] = []
+    @Published private(set) var reminders: [OneShotReminder] = []
 
-    /// 间隔与冷却都可调，先给一组保守默认值
-    var intervalSeconds: TimeInterval = 60 * 60        // 1 小时没喝 → 提醒
-    private let remindCooldown: TimeInterval = 15 * 60 // 15 分钟内不重复提醒
-
-    private let countKey = "waterTodayCount"
-    private let dayKey = "waterTodayDay"
-    private let lastKey = "waterLastDrinkAt"
-    private let remindedKey = "waterLastRemindedAt"
+    private let widgetsKey = "checkinWidgets"
+    private let dayKey = "checkinWidgetsDay"
+    private let remindersKey = "oneShotReminders"
+    private let remindedKey = "widgetLastReminded"
     private var timer: Timer?
     private var authorized = false
 
+    static let waterDefault = CheckinWidget(
+        id: "water", title: "喝水", glyph: "💧", unit: "杯", goal: 8,
+        remindEveryMinutes: 60, remindText: "该喝水了", resetDaily: true)
+
     private init() {
-        load()
-        requestAuthorization()
-        // 一分钟看一次够了：只判断「够久了 + 屏幕亮着 + 没在冷却里」
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            Task { @MainActor in WaterTracker.shared.tick() }
+        if !loadWidgets() { widgets = [Self.waterDefault] }
+        loadReminders()
+        rollover()
+        requestAuth()
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            Task { @MainActor in WidgetStore.shared.tick() }
         }
     }
 
     // MARK: - 打卡
 
-    func checkIn() {
-        todayCount += 1
-        lastDrinkAt = Date()
-        save()
-        dlog("[Water] 打卡 今日 %d 杯", todayCount)
+    func checkIn(_ id: String) {
+        guard let i = widgets.firstIndex(where: { $0.id == id }) else { return }
+        widgets[i].count += 1
+        widgets[i].lastAt = Date()
+        saveWidgets()
+        dlog("[Widget] 打卡 %@ 今日 %d/%@", id, widgets[i].count, widgets[i].goal)
     }
 
-    var minutesSinceLast: Int? {
-        guard let last = lastDrinkAt else { return nil }
-        return Int(Date().timeIntervalSince(last) / 60)
+    /// AI 发来的声明：同 id 覆盖定义但保留当天计数与上次时间
+    func upsert(_ spec: CheckinWidget) {
+        if let i = widgets.firstIndex(where: { $0.id == spec.id }) {
+            var merged = spec
+            merged.count = widgets[i].count
+            merged.lastAt = widgets[i].lastAt
+            widgets[i] = merged
+        } else {
+            var fresh = spec
+            fresh.count = 0
+            widgets.append(fresh)
+        }
+        saveWidgets()
+        dlog("[Widget] 注册小组件 %@（间隔 %@ 分钟）", spec.id, spec.remindEveryMinutes.map(String.init) ?? "无")
     }
 
-    // MARK: - 提醒
+    // MARK: - 一次性提醒
+
+    func schedule(text: String, inMinutes: Double) {
+        let due = Date().addingTimeInterval(max(60, inMinutes * 60))
+        reminders.append(OneShotReminder(id: UUID().uuidString, text: text, dueAt: due))
+        saveReminders()
+        dlog("[Widget] 定时提醒 %@ 于 %@", text, due.description)
+    }
+
+    // MARK: - 心跳
 
     private func tick() {
-        rolloverIfNeeded()
-
-        guard let last = lastDrinkAt else {
-            // 今天还没打过卡：从今天 0 点算起，超过间隔也提醒
-            let startOfDay = Calendar.current.startOfDay(for: Date())
-            maybeRemind(since: startOfDay)
-            return
-        }
-        maybeRemind(since: last)
+        rollover()
+        for w in widgets { maybeRemind(w) }
+        fireDueReminders()
     }
 
-    private func maybeRemind(since: Date) {
-        let elapsed = Date().timeIntervalSince(since)
-        guard elapsed >= intervalSeconds else { return }
-
-        // 只有显示器醒着才提醒
-        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else {
-            dlog("[Water] 该提醒，但显示器休眠，跳过")
-            return
-        }
-        if let r = UserDefaults.standard.object(forKey: remindedKey) as? Date,
-           Date().timeIntervalSince(r) < remindCooldown {
-            return
-        }
-        UserDefaults.standard.set(Date(), forKey: remindedKey)
-        post(elapsed: elapsed)
+    private func maybeRemind(_ w: CheckinWidget) {
+        guard let every = w.remindEveryMinutes, every > 0 else { return }
+        let base = w.lastAt ?? Calendar.current.startOfDay(for: Date())
+        guard Date().timeIntervalSince(base) >= Double(every) * 60 else { return }
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else { return }   // 只在亮屏时提醒
+        if let last = lastRemindedOn(w.id), Date().timeIntervalSince(last) < 15 * 60 { return }
+        markReminded(w.id)
+        notify(title: w.remindText, body: "\(w.title) \(w.count)/\(w.goal)\(w.unit)，点刘海记一次")
     }
 
-    private func post(elapsed: TimeInterval) {
-        let mins = Int(elapsed / 60)
-        dlog("[Water] 提醒：距上次 %d 分钟", mins)
+    private func fireDueReminders() {
+        let now = Date()
+        let due = reminders.filter { $0.dueAt <= now }
+        guard !due.isEmpty else { return }
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else { return }   // 屏幕没醒就等醒来再响
+        for r in due { notify(title: "提醒", body: r.text) }
+        reminders.removeAll { $0.dueAt <= now }
+        saveReminders()
+    }
+
+    // MARK: - 通知
+
+    private func notify(title: String, body: String) {
+        dlog("[Widget] 通知：%@ / %@", title, body)
         guard authorized else { return }
-
         let content = UNMutableNotificationContent()
-        content.title = "该喝水了 💧"
-        content.body = lastDrinkAt == nil
-            ? "今天还没打卡，先喝一杯吧（点刘海上的水滴记一次）"
-            : "距上次打卡已 \(mins) 分钟，喝一杯再继续"
+        content.title = title
+        content.body = body
         content.sound = .default
-
-        let req = UNNotificationRequest(identifier: "water-\(Int(Date().timeIntervalSince1970))",
-                                        content: content, trigger: nil)
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { err in
-            if let err { dlog("[Water] 通知发送失败：%@", err.localizedDescription) }
+            if let err { dlog("[Widget] 通知失败：%@", err.localizedDescription) }
         }
     }
 
-    private func requestAuthorization() {
+    private func requestAuth() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in
             Task { @MainActor in
                 self.authorized = ok
-                dlog("[Water] 通知授权 %d %@", ok ? 1 : 0, err?.localizedDescription ?? "")
+                dlog("[Widget] 通知授权 %d %@", ok ? 1 : 0, err?.localizedDescription ?? "")
             }
         }
     }
 
-    // MARK: - 持久化
+    // MARK: - 冷却与跨天
 
-    private func rolloverIfNeeded() {
+    private func lastRemindedOn(_ id: String) -> Date? {
+        let map = UserDefaults.standard.dictionary(forKey: remindedKey) as? [String: Date]
+        return map?[id]
+    }
+
+    private func markReminded(_ id: String) {
+        var map = (UserDefaults.standard.dictionary(forKey: remindedKey) as? [String: Date]) ?? [:]
+        map[id] = Date()
+        UserDefaults.standard.set(map, forKey: remindedKey)
+    }
+
+    private func rollover() {
         let today = Self.dayString(Date())
-        if UserDefaults.standard.string(forKey: dayKey) != today {
-            todayCount = 0
-            UserDefaults.standard.set(today, forKey: dayKey)
-            save()
-            dlog("[Water] 跨天，杯数归零")
+        guard UserDefaults.standard.string(forKey: dayKey) != today else { return }
+        UserDefaults.standard.set(today, forKey: dayKey)
+        for i in widgets.indices where widgets[i].resetDaily {
+            widgets[i].count = 0
+            widgets[i].lastAt = nil
         }
+        saveWidgets()
     }
 
     private static func dayString(_ d: Date) -> String {
@@ -539,18 +587,32 @@ final class WaterTracker: ObservableObject {
         return f.string(from: d)
     }
 
-    private func load() {
-        let defaults = UserDefaults.standard
-        todayCount = defaults.integer(forKey: countKey)
-        if let ts = defaults.object(forKey: lastKey) as? Date { lastDrinkAt = ts }
-        rolloverIfNeeded()
+    // MARK: - 持久化
+
+    private func loadWidgets() -> Bool {
+        guard let data = UserDefaults.standard.data(forKey: widgetsKey),
+              let arr = try? JSONDecoder().decode([CheckinWidget].self, from: data),
+              !arr.isEmpty else { return false }
+        widgets = arr
+        return true
     }
 
-    private func save() {
-        let defaults = UserDefaults.standard
-        defaults.set(todayCount, forKey: countKey)
-        if let last = lastDrinkAt { defaults.set(last, forKey: lastKey) }
-        defaults.set(Self.dayString(Date()), forKey: dayKey)
+    private func saveWidgets() {
+        if let data = try? JSONEncoder().encode(widgets) {
+            UserDefaults.standard.set(data, forKey: widgetsKey)
+        }
+    }
+
+    private func loadReminders() {
+        guard let data = UserDefaults.standard.data(forKey: remindersKey),
+              let arr = try? JSONDecoder().decode([OneShotReminder].self, from: data) else { return }
+        reminders = arr
+    }
+
+    private func saveReminders() {
+        if let data = try? JSONEncoder().encode(reminders) {
+            UserDefaults.standard.set(data, forKey: remindersKey)
+        }
     }
 }
 
@@ -562,7 +624,7 @@ struct NotchHomeView: View {
     let albumArtNamespace: Namespace.ID
 
     // 首页底部快捷输入：回车即跳到 AI 页问答（AI 页保留下来看历史）
-    @ObservedObject private var water = WaterTracker.shared
+    @ObservedObject private var store = WidgetStore.shared
     @State private var quickText: String = ""
     @State private var hostWindow: NSWindow?
     @FocusState private var quickFocused: Bool
@@ -639,24 +701,23 @@ struct NotchHomeView: View {
 
     private var quickAIInput: some View {
         HStack(spacing: 6) {
-            Button {
-                water.checkIn()
-            } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "drop.fill").font(.system(size: 9))
-                    Text("\(water.todayCount)").font(.system(size: 10, weight: .semibold))
+            // 打卡小组件（AI 也能注册新的，见 widget 动作）
+            ForEach(Array(store.widgets.prefix(3))) { w in
+                Button {
+                    store.checkIn(w.id)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(w.glyph).font(.system(size: 10))
+                        Text("\(w.count)").font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.cyan)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.cyan.opacity(0.16)))
                 }
-                .foregroundStyle(Color.cyan)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule().fill(Color.cyan.opacity(0.16))
-                )
+                .buttonStyle(.plain)
+                .help("\(w.title)：\(w.count)/\(w.goal)\(w.unit)（点一下记一次）")
             }
-            .buttonStyle(.plain)
-            .help(water.lastDrinkAt == nil
-                  ? "喝水打卡（今天还没记）"
-                  : "喝水打卡（上次 \(water.minutesSinceLast ?? 0) 分钟前）")
 
             Image(systemName: "sparkles")
                 .font(.system(size: 10))

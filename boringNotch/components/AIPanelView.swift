@@ -174,10 +174,20 @@ struct AISource: Decodable {
     let url: String?
 }
 
-/// 服务端从回答里剥出来的动作（目前只有 open）
+/// 服务端从回答里剥出来的动作：open（开网页）/ remind（一次性提醒）/ widget（注册打卡小组件）
+/// 字段全部可选，避免服务端新增动作类型时整条响应解码失败
 struct AIAction: Decodable {
     let type: String
-    let url: String
+    let url: String?
+    let inMinutes: Int?
+    let text: String?
+    let title: String?
+    let glyph: String?
+    let unit: String?
+    let goal: Int?
+    let remindEveryMinutes: Int?
+    let remindText: String?
+    let resetDaily: Bool?
 }
 
 struct AIResponse: Decodable {
@@ -418,6 +428,15 @@ struct AIPanelView: View {
     /// 顶部输入行 + 分隔线 + 间距 + 底部内边距的固定高度（估多了只是多几像素空白，估少了会裁）
     private let chromeHeight: CGFloat = 74
 
+    /// 把小组件标题转成稳定 id（中文保留，空格与符号折叠成 -）
+    private static func slug(_ title: String) -> String {
+        let mapped = title.lowercased().map { ch -> Character in
+            ch.isLetter || ch.isNumber ? ch : "-"
+        }
+        let s = String(mapped).split(separator: "-").joined(separator: "-")
+        return s.isEmpty ? "w" : s
+    }
+
     /// 送进历史的助手消息：正文 + 本轮可打开的链接。
     /// 不带链接的话，用户接着说「打开这些项目」时模型手里没有 URL，只能重新搜（结果可能不同）。
     private static func historyText(_ turn: AITurn) -> String {
@@ -557,20 +576,43 @@ struct AIPanelView: View {
                 store.append(question: q, answer: trimmed,
                              provider: parsed?.searchProvider ?? "", links: links)
 
-                // 模型判定的动作（只认 open + http(s)，服务端已限量 5 条）
-                let opens = (parsed?.actions ?? []).filter { $0.type == "open" }
-                if !opens.isEmpty {
-                    dlog("[AIAction] 执行 %d 个打开动作", opens.count)
-                    for a in opens {
-                        if let u = URL(string: a.url) {
-                            dlog("[AIAction] open %@", a.url)
+                // 模型判定的动作（服务端已做白名单与限量）
+                var notes: [String] = []
+                var opened = 0
+                for a in parsed?.actions ?? [] {
+                    switch a.type {
+                    case "open":
+                        if let s = a.url, let u = URL(string: s) {
+                            dlog("[AIAction] open %@", s)
                             NSWorkspace.shared.open(u)
+                            opened += 1
                         }
+                    case "remind":
+                        if let t = a.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !t.isEmpty, let m = a.inMinutes {
+                            WidgetStore.shared.schedule(text: t, inMinutes: Double(m))
+                            notes.append("\(m) 分钟后提醒你「\(t)」")
+                        }
+                    case "widget":
+                        if let title = a.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                            let spec = CheckinWidget(
+                                id: Self.slug(title),
+                                title: title,
+                                glyph: a.glyph ?? "✅",
+                                unit: a.unit ?? "次",
+                                goal: max(1, min(99, a.goal ?? 1)),
+                                remindEveryMinutes: a.remindEveryMinutes,
+                                remindText: a.remindText ?? title,
+                                resetDaily: a.resetDaily ?? true)
+                            WidgetStore.shared.upsert(spec)
+                            notes.append("首页加了「\(title)」打卡")
+                        }
+                    default:
+                        dlog("[AIAction] 未知动作 %@", a.type)
                     }
-                    openedNote = "已在浏览器打开 \(opens.count) 个链接"
-                } else {
-                    openedNote = ""
                 }
+                if opened > 0 { notes.insert("已在浏览器打开 \(opened) 个链接", at: 0) }
+                openedNote = notes.joined(separator: "；")
                 pendingQuestion = ""
                 failedQuestion = ""
             }
