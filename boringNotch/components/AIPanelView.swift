@@ -167,12 +167,19 @@ struct AIPanelView: View {
     /// 按内容高度调整面板（B 方案）：顶边锚定，向上长高，最高 400pt。
     private func adaptHeight(contentHeight: CGFloat) {
         guard vm.notchState == .open else { return }
+        // 拿不到宿主窗口时保持 190：宁可滚动，也不要内容被窗口裁掉
+        guard hostWindow != nil else {
+            NSLog("[notchai] adapt skipped (no window) content=%.0f", contentHeight)
+            return
+        }
         let chrome: CGFloat = 96                      // 输入行 + 分割线 + 内边距
         let target = min(400, max(openNotchSize.height, contentHeight + chrome))
         guard abs(target - vm.notchSize.height) > 6 else { return }
 
-        vm.notchSize.height = target
+        NSLog("[notchai] adapt content=%.0f target=%.0f from=%.0f", contentHeight, target, vm.notchSize.height)
+        // 先放大窗口，再放大内容，避免中间态被裁
         resizeWindow(to: target)
+        vm.notchSize.height = target
     }
 
     private func resizeWindow(to contentHeight: CGFloat) {
@@ -196,7 +203,7 @@ struct AIPanelView: View {
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
     private func updatePin() {
         let typing = !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        SharingStateManager.shared.preventNotchClose = typing || isLoading
+        SharingStateManager.shared.preventNotchClose = typing || isLoading || !answer.isEmpty
     }
 
     private func send() async {
@@ -584,11 +591,21 @@ struct AIContentHeightKey: PreferenceKey {
 struct WindowAccessor: NSViewRepresentable {
     var onWindow: (NSWindow?) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { onWindow(view.window) }
+    final class Probe: NSView {
+        var handler: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            handler?(window)          // 挂上/摘下窗口时都会回调，比 makeNSView 可靠
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.handler = onWindow
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: Probe, context: Context) {
+        nsView.handler = onWindow
+    }
 }
