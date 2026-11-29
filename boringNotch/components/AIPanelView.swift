@@ -318,6 +318,7 @@ struct AISettingsView: View {
     @State private var hasKey = false
     @State private var hasTavily = false
     @State private var effort = ""
+    @State private var location = ""
     @State private var extraBody = "{}"
 
     var body: some View {
@@ -343,6 +344,11 @@ struct AISettingsView: View {
                 GridRow {
                     Text("模型").font(.system(size: 12)).foregroundStyle(.secondary)
                     TextField("模型名", text: $model).textFieldStyle(.roundedBorder)
+                }
+                GridRow {
+                    Text("所在地").font(.system(size: 12)).foregroundStyle(.secondary)
+                    TextField("例如 杭州 / 上海浦东（留空按系统时区推断）", text: $location)
+                        .textFieldStyle(.roundedBorder)
                 }
                 GridRow {
                     Text("API Key").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -392,7 +398,7 @@ struct AISettingsView: View {
         struct Cfg: Decodable {
             let style: String; let baseUrl: String; let model: String
             let hasKey: Bool; let hasTavily: Bool
-            let reasoningEffort: String?; let extraBody: String?
+            let reasoningEffort: String?; let extraBody: String?; let location: String?
         }
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
@@ -400,6 +406,7 @@ struct AISettingsView: View {
             style = c.style; base = c.baseUrl; model = c.model
             hasKey = c.hasKey; hasTavily = c.hasTavily
             effort = c.reasoningEffort ?? ""
+            location = c.location ?? ""
             extraBody = c.extraBody ?? "{}"
             status = c.hasKey ? "已连接服务" : "已连接，但还没配模型"
         } catch {
@@ -412,11 +419,11 @@ struct AISettingsView: View {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        struct Payload: Encodable { let style, baseUrl, model, apiKey, tavilyKey, reasoningEffort, extraBody: String }
+        struct Payload: Encodable { let style, baseUrl, model, apiKey, tavilyKey, reasoningEffort, extraBody, location: String }
         req.httpBody = try? JSONEncoder().encode(Payload(
             style: style, baseUrl: base, model: model,
             apiKey: key, tavilyKey: tavily,
-            reasoningEffort: effort, extraBody: extraBody))
+            reasoningEffort: effort, extraBody: extraBody, location: location))
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { status = "保存失败"; return }
