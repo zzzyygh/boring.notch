@@ -477,7 +477,7 @@ final class WidgetStore: ObservableObject {
         widgets[i].count += 1
         widgets[i].lastAt = Date()
         saveWidgets()
-        dlog("[Widget] 打卡 %@ 今日 %d/%@", id, widgets[i].count, widgets[i].goal)
+        dlog("[Widget] 打卡 %@ 今日 %d/%d", id, widgets[i].count, widgets[i].goal)
     }
 
     /// AI 发来的声明：同 id 覆盖定义但保留当天计数与上次时间
@@ -517,7 +517,7 @@ final class WidgetStore: ObservableObject {
         guard let every = w.remindEveryMinutes, every > 0 else { return }
         let base = w.lastAt ?? Calendar.current.startOfDay(for: Date())
         guard Date().timeIntervalSince(base) >= Double(every) * 60 else { return }
-        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else { return }   // 只在亮屏时提醒
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }   // 只在亮屏时提醒
         if let last = lastRemindedOn(w.id), Date().timeIntervalSince(last) < 15 * 60 { return }
         markReminded(w.id)
         notify(title: w.remindText, body: "\(w.title) \(w.count)/\(w.goal)\(w.unit)，点刘海记一次")
@@ -527,7 +527,7 @@ final class WidgetStore: ObservableObject {
         let now = Date()
         let due = reminders.filter { $0.dueAt <= now }
         guard !due.isEmpty else { return }
-        guard CGDisplayIsAsleep(CGMainDisplayID()) == false else { return }   // 屏幕没醒就等醒来再响
+        guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }   // 屏幕没醒就等醒来再响
         for r in due { notify(title: "提醒", body: r.text) }
         reminders.removeAll { $0.dueAt <= now }
         saveReminders()
