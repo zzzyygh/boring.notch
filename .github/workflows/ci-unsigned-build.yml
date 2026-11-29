@@ -37,7 +37,8 @@ jobs:
             -project boringNotch.xcodeproj \
             -target boringNotch \
             -configuration Release \
-            -derivedDataPath build \
+            SYMROOT="$PWD/out" \
+            OBJROOT="$PWD/obj" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -46,8 +47,8 @@ jobs:
 
       - name: Ad-hoc sign
         run: |
-          APP=$(find build/Build/Products/Release -maxdepth 1 -name "*.app" | head -1)
-          if [ -z "$APP" ]; then echo "没有找到 .app"; ls -R build/Build/Products | head -40; exit 1; fi
+          APP=$(find out/Release -maxdepth 1 -name "*.app" | head -1)
+          if [ -z "$APP" ]; then echo "没有找到 .app"; ls -R out | head -40; exit 1; fi
           echo "APP=$APP"
 
           if [ -d "$APP/Contents/XPCServices" ]; then
@@ -61,7 +62,7 @@ jobs:
 
       - name: Package
         run: |
-          APP=$(find build/Build/Products/Release -maxdepth 1 -name "*.app" | head -1)
+          APP=$(find out/Release -maxdepth 1 -name "*.app" | head -1)
           NAME=$(basename "$APP" .app)
           ditto -c -k --sequesterRsrc --keepParent "$APP" "${NAME}.zip"
           ls -lh "${NAME}.zip"
