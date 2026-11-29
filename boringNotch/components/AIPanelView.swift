@@ -95,9 +95,8 @@ struct AIPanelView: View {
                             Text("问：" + turn.question)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
-                            Text(turn.answer)
+                            MarkdownText(text: turn.answer)
                                 .font(.system(size: 11))
-                                .textSelection(.enabled)
                             if !turn.provider.isEmpty && turn.provider != "none" {
                                 Text("来源：" + turn.provider)
                                     .font(.system(size: 9))
@@ -111,9 +110,8 @@ struct AIPanelView: View {
                         Text("问：" + (lastQuestion.isEmpty ? "…" : lastQuestion))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(answer)
+                        MarkdownText(text: answer)
                             .font(.system(size: 11))
-                            .textSelection(.enabled)
                     }
 
                     if !errorText.isEmpty {
@@ -371,5 +369,105 @@ struct AISettingsView: View {
         } catch {
             status = "保存出错：\(error.localizedDescription)"
         }
+    }
+}
+
+
+// MARK: - 轻量 Markdown 渲染（标题/列表/代码块/行内样式）
+struct MarkdownText: View {
+    let text: String
+
+    private enum Block: Identifiable {
+        case heading(Int, String)
+        case bullet(String)
+        case numbered(String)
+        case code(String)
+        case paragraph(String)
+
+        var id: String {
+            switch self {
+            case .heading(let l, let t): return "h\(l)\(t)"
+            case .bullet(let t): return "b\(t)"
+            case .numbered(let t): return "n\(t)"
+            case .code(let t): return "c\(t)"
+            case .paragraph(let t): return "p\(t)"
+            }
+        }
+    }
+
+    private var blocks: [Block] {
+        var out: [Block] = []
+        var codeBuffer: [String] = []
+        var inCode = false
+
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+
+            if line.hasPrefix("```") {
+                if inCode {
+                    out.append(.code(codeBuffer.joined(separator: "\n")))
+                    codeBuffer.removeAll(); inCode = false
+                } else { inCode = true }
+                continue
+            }
+            if inCode { codeBuffer.append(raw); continue }
+            if line.isEmpty { continue }
+
+            if line.hasPrefix("#") {
+                let level = line.prefix(while: { $0 == "#" }).count
+                let title = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                out.append(.heading(min(level, 3), title))
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
+                out.append(.bullet(String(line.dropFirst(2))))
+            } else if let m = line.range(of: "^\\d+\\.\\s+", options: .regularExpression) {
+                out.append(.numbered(String(line[m.upperBound...])))
+            } else {
+                out.append(.paragraph(line))
+            }
+        }
+        if inCode && !codeBuffer.isEmpty { out.append(.code(codeBuffer.joined(separator: "\n"))) }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .heading(let level, let content):
+                    inline(content)
+                        .font(.system(size: level == 1 ? 13 : 12, weight: .semibold))
+                        .padding(.top, 2)
+                case .bullet(let content):
+                    HStack(alignment: .top, spacing: 4) {
+                        Text("•").font(.system(size: 11))
+                        inline(content)
+                    }
+                case .numbered(let content):
+                    HStack(alignment: .top, spacing: 4) {
+                        Text("-").font(.system(size: 11)).foregroundStyle(.secondary)
+                        inline(content)
+                    }
+                case .code(let content):
+                    Text(content)
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(6)
+                        .background(Color.black.opacity(0.35))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                case .paragraph(let content):
+                    inline(content)
+                }
+            }
+        }
+    }
+
+    private func inline(_ s: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: s,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(s)
     }
 }

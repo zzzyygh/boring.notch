@@ -88,6 +88,8 @@ private struct ScrollMonitor: NSViewRepresentable {
             removeMonitor()
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self, weak view] event in
                 guard let self = self, event.window === view?.window else { return event }
+                // AI 页需要滚动看长回复，此时手势让位给内容区
+                if SharingStateManager.shared.preventNotchClose { return event }
                 self.handleScroll(event)
                 return event
             }
