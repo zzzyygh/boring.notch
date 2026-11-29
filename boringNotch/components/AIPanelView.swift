@@ -20,6 +20,14 @@ struct AIRequest: Encodable {
 struct AIResponse: Decodable {
     let answer: String?
     let error: String?
+    let searchProvider: String?
+}
+
+struct AITurn: Identifiable {
+    let id = UUID()
+    let question: String
+    let answer: String
+    let provider: String
 }
 
 @MainActor
@@ -29,7 +37,10 @@ struct AIPanelView: View {
     @State private var errorText: String = ""
     @State private var isLoading: Bool = false
     @FocusState private var inputFocused: Bool
-    @State private var useWeb: Bool = false
+    @State private var turns: [AITurn] = []
+    @State private var lastQuestion: String = ""
+    @State private var lastProvider: String = ""
+    @State private var useWeb: Bool = true
 
     /// 本地服务目录（内含 server.js），自启时用
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
@@ -72,19 +83,43 @@ struct AIPanelView: View {
             }
             Divider()
             ScrollView {
-                Group {
+                VStack(alignment: .leading, spacing: 8) {
+                    if turns.isEmpty && answer.isEmpty && errorText.isEmpty {
+                        Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(turns) { turn in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("问：" + turn.question)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text(turn.answer)
+                                .font(.system(size: 11))
+                                .textSelection(.enabled)
+                            if !turn.provider.isEmpty && turn.provider != "none" {
+                                Text("来源：" + turn.provider)
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        Divider()
+                    }
+
+                    if !answer.isEmpty {
+                        Text("问：" + (lastQuestion.isEmpty ? "…" : lastQuestion))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(answer)
+                            .font(.system(size: 11))
+                            .textSelection(.enabled)
+                    }
+
                     if !errorText.isEmpty {
                         Text(errorText)
                             .font(.system(size: 11))
                             .foregroundStyle(.red)
-                    } else if answer.isEmpty {
-                        Text("输入问题后回车。需要先启动本地服务：cd .work/notch-ai && ./start.sh")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(answer)
-                            .font(.system(size: 11))
-                            .textSelection(.enabled)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,20 +129,33 @@ struct AIPanelView: View {
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
+            // AI 页停留期间不要让刘海因为鼠标移开而收起
+            SharingStateManager.shared.preventNotchClose = true
             // 切到 AI 页就直接可以输入：先让本 app 拿到键盘，再把焦点放进输入框
             NSApp.activate(ignoringOtherApps: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 inputFocused = true
             }
         }
+        .onDisappear {
+            SharingStateManager.shared.preventNotchClose = false
+        }
     }
 
     private func send() async {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+
+        // 上一轮的答案归档进历史
+        if !answer.isEmpty {
+            turns.append(AITurn(question: lastQuestion, answer: answer, provider: lastProvider))
+            answer = ""
+        }
+        lastQuestion = q
+        lastProvider = ""
+        question = ""
         isLoading = true
         errorText = ""
-        answer = ""
         defer { isLoading = false }
 
         await ensureService()
@@ -130,6 +178,7 @@ struct AIPanelView: View {
                 errorText = err
             } else {
                 answer = parsed.answer ?? "（空回复）"
+                lastProvider = parsed.searchProvider ?? ""
             }
         } catch is URLError {
             errorText = "连不上本地服务，先启动：cd .work/notch-ai && ./start.sh"
@@ -211,6 +260,8 @@ struct AISettingsView: View {
     @State private var status = "读取中…"
     @State private var hasKey = false
     @State private var hasTavily = false
+    @State private var effort = ""
+    @State private var extraBody = "{}"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -246,6 +297,23 @@ struct AISettingsView: View {
                     SecureField(hasTavily ? "已配置，留空不改" : "留空则用必应兜底", text: $tavily)
                         .textFieldStyle(.roundedBorder)
                 }
+                GridRow {
+                    Text("思考强度").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Picker("", selection: $effort) {
+                        Text("跟随模型默认").tag("")
+                        Text("关闭").tag("none")
+                        Text("低").tag("low")
+                        Text("中").tag("medium")
+                        Text("高").tag("high")
+                    }
+                    .labelsHidden()
+                    .frame(width: 160)
+                }
+                GridRow {
+                    Text("额外参数").font(.system(size: 12)).foregroundStyle(.secondary)
+                    TextField("例如 {\"top_p\":0.9}", text: $extraBody)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
 
             Spacer(minLength: 0)
@@ -264,12 +332,18 @@ struct AISettingsView: View {
 
     private func load() async {
         guard let url = URL(string: "http://127.0.0.1:47821/api/config") else { return }
-        struct Cfg: Decodable { let style: String; let baseUrl: String; let model: String; let hasKey: Bool; let hasTavily: Bool }
+        struct Cfg: Decodable {
+            let style: String; let baseUrl: String; let model: String
+            let hasKey: Bool; let hasTavily: Bool
+            let reasoningEffort: String?; let extraBody: String?
+        }
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
             let c = try JSONDecoder().decode(Cfg.self, from: data)
             style = c.style; base = c.baseUrl; model = c.model
             hasKey = c.hasKey; hasTavily = c.hasTavily
+            effort = c.reasoningEffort ?? ""
+            extraBody = c.extraBody ?? "{}"
             status = c.hasKey ? "已连接服务" : "已连接，但还没配模型"
         } catch {
             status = "读不到服务（先启动 notch-ai）"
@@ -281,8 +355,11 @@ struct AISettingsView: View {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        struct Payload: Encodable { let style, baseUrl, model, apiKey, tavilyKey: String }
-        req.httpBody = try? JSONEncoder().encode(Payload(style: style, baseUrl: base, model: model, apiKey: key, tavilyKey: tavily))
+        struct Payload: Encodable { let style, baseUrl, model, apiKey, tavilyKey, reasoningEffort, extraBody: String }
+        req.httpBody = try? JSONEncoder().encode(Payload(
+            style: style, baseUrl: base, model: model,
+            apiKey: key, tavilyKey: tavily,
+            reasoningEffort: effort, extraBody: extraBody))
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { status = "保存失败"; return }
