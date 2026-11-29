@@ -430,8 +430,6 @@ struct NotchHomeView: View {
     @State private var hostWindow: NSWindow?
     @FocusState private var quickFocused: Bool
 
-    /// 快捷输入条占用的高度（内容区从 190 长到 226）
-    private let quickBarHeight: CGFloat = 36
 
     var body: some View {
         Group {
@@ -446,12 +444,12 @@ struct NotchHomeView: View {
         .transition(.opacity)
         .background(WindowProbe { hostWindow = $0 })
         .onAppear {
-            if coordinator.currentView == .home { applyHeight() }
+            // 只为腾出快捷输入条的空间而长高；切页不缩回（缩回会把鼠标裁出面板 → 自动收起）
+            if coordinator.currentView == .home && vm.notchState == .open { applyHeight() }
         }
         .onDisappear {
-            if coordinator.currentView == .home {
-                PanelHeightCoordinator.reset(vm: vm, window: hostWindow)
-            }
+            // 关闭时收回窗口高度；切页不缩（缩了会把鼠标裁出面板）
+            if vm.notchState == .closed { PanelHeightCoordinator.reset(vm: vm, window: hostWindow) }
         }
         .onChange(of: vm.notchState) { _, state in
             if state == .closed { PanelHeightCoordinator.reset(vm: vm, window: hostWindow) }
@@ -462,11 +460,13 @@ struct NotchHomeView: View {
     }
 
     private func applyHeight() {
-        PanelHeightCoordinator.apply(
-            contentHeight: openNotchSize.height + quickBarHeight,
-            vm: vm,
-            window: hostWindow
-        )
+        withAnimation(.smooth(duration: 0.22)) {
+            PanelHeightCoordinator.apply(
+                contentHeight: panelBaselineHeight,
+                vm: vm,
+                window: hostWindow
+            )
+        }
     }
 
     private func submitQuick() {
