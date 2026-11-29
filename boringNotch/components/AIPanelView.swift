@@ -403,6 +403,14 @@ struct AIPanelView: View {
     /// 顶部输入行 + 分隔线 + 间距 + 底部内边距的固定高度（估多了只是多几像素空白，估少了会裁）
     private let chromeHeight: CGFloat = 74
 
+    /// 送进历史的助手消息：正文 + 本轮可打开的链接。
+    /// 不带链接的话，用户接着说「打开这些项目」时模型手里没有 URL，只能重新搜（结果可能不同）。
+    private static func historyText(_ turn: AITurn) -> String {
+        guard !turn.links.isEmpty else { return turn.answer }
+        let list = turn.links.prefix(6).map { "- \($0.title): \($0.url)" }.joined(separator: "\n")
+        return turn.answer + "\n\n（本轮可打开的链接：\n" + list + "）"
+    }
+
     /// 把服务端 sources 转成可点链接（去重、截断标题）
     private static func links(from sources: [AISource]?) -> [AILink] {
         var seen = Set<String>()
@@ -493,7 +501,7 @@ struct AIPanelView: View {
             // 带上最近 3 轮，支持「那明天呢」这类追问
             let history = store.turns.suffix(3).flatMap { turn in
                 [AIMessage(role: "user", content: turn.question),
-                 AIMessage(role: "assistant", content: turn.answer)]
+                 AIMessage(role: "assistant", content: Self.historyText(turn))]
             }
             req.httpBody = try JSONEncoder().encode(
                 AIRequest(question: q, web: useWeb, history: history))
