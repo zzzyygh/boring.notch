@@ -157,7 +157,7 @@ enum PanelHeightCoordinator {
         f.origin.y = screenFrame.maxY - target
         f.origin.x = screenFrame.midX - f.size.width / 2
 
-        dlog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f）", w.frame.height, target, content)
+        dlog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f，宿主视图 %.0f）", w.frame.height, target, content, w.contentView?.frame.height ?? -1)
         if shrinking {
             // 等形状的 spring 收完再收窗口，否则动画中途内容会被裁
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { w.setFrame(f, display: true) }
