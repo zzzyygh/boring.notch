@@ -385,9 +385,13 @@ struct ContentView: View {
                         AIPanelView()
                     }
                 }
-                // 只用淡入淡出：原来的 .scale(0.8) 会把内容缩到 80%，
-                // 鼠标停在底部标签处就会被「缩」进区域外 → onHover(false) → 自动收起
-                .transition(.opacity.animation(.smooth(duration: 0.2)))
+                // 这段过渡同时管「打开面板」的入场：保留原来的 scale 才有「从刘海处长出来」的感觉。
+                // 切页时它可能把鼠标缩到区域外 → 已由 hoverSuppressedUntil 兜住，不再自动收起。
+                .transition(
+                    .scale(scale: 0.8, anchor: .top)
+                    .combined(with: .opacity)
+                    .animation(.smooth(duration: 0.35))
+                )
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
                 .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)

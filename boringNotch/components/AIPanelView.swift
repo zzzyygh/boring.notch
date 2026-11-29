@@ -127,8 +127,9 @@ enum PanelHeightCoordinator {
     }
 
     private static func setHeight(_ content: CGFloat, vm: BoringViewModel, window: NSWindow?) {
-        // 挂起的缩小由定时器触发，不在视图的 withAnimation 里，这里补上动画
-        withAnimation(.smooth(duration: 0.2)) { vm.setPanelContentHeight(content) }
+        // 不做动画：高度动画和内容重排叠加时，画面会先下沉、上半截露空再填回来。
+        // 直接换尺寸，黑色形状本身没有过渡，看起来是「一次到位」。
+        vm.setPanelContentHeight(content)
         resizeWindow(toContentHeight: content, window: window)
     }
 

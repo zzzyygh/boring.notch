@@ -680,13 +680,11 @@ struct NotchHomeView: View {
     }
 
     private func applyHeight() {
-        withAnimation(.smooth(duration: 0.22)) {
-            PanelHeightCoordinator.apply(
-                contentHeight: panelBaselineHeight,
-                vm: vm,
-                window: hostWindow
-            )
-        }
+        PanelHeightCoordinator.apply(
+            contentHeight: panelBaselineHeight,
+            vm: vm,
+            window: hostWindow
+        )
     }
 
     private func submitQuick() {
