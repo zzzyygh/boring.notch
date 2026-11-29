@@ -14,19 +14,17 @@ import SwiftUI
 // 放在 ContentView.swift 内是为了不手改 .xcodeproj 的 target 文件列表。
 /// 首页快捷输入 → AI 页的一次性交接（避免两处各写一套发送逻辑）
 @MainActor
-/// 诊断日志写进 app 容器（NSLog 在这台机器上用 `log show` 抓不到）
+/// 诊断日志：本地服务落盘（app 沙箱内的文件外部读不到，TCC 会拦）
+/// 服务不在线时静默失败，绝不影响功能。
 func dlog(_ format: String, _ args: CVarArg...) {
     let msg = String(format: format, arguments: args)
-    let url = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("diag.log")
-    let line = String(format: "%.3f ", Date().timeIntervalSince1970) + msg + "\n"
-    guard let data = line.data(using: .utf8) else { return }
-    if let h = try? FileHandle(forWritingTo: url) {
-        h.seekToEndOfFile()
-        h.write(data)
-        try? h.close()
-    } else {
-        try? data.write(to: url)
-    }
+    guard let url = URL(string: "http://127.0.0.1:47821/api/log") else { return }
+    var req = URLRequest(url: url)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.timeoutInterval = 2
+    req.httpBody = try? JSONSerialization.data(withJSONObject: ["msg": msg])
+    URLSession.shared.dataTask(with: req).resume()
 }
 
 /// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一基准，
