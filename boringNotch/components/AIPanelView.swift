@@ -14,6 +14,21 @@ import SwiftUI
 // 放在 ContentView.swift 内是为了不手改 .xcodeproj 的 target 文件列表。
 /// 首页快捷输入 → AI 页的一次性交接（避免两处各写一套发送逻辑）
 @MainActor
+/// 诊断日志写进 app 容器（NSLog 在这台机器上用 `log show` 抓不到）
+func dlog(_ format: String, _ args: CVarArg...) {
+    let msg = String(format: format, arguments: args)
+    let url = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("diag.log")
+    let line = String(format: "%.3f ", Date().timeIntervalSince1970) + msg + "\n"
+    guard let data = line.data(using: .utf8) else { return }
+    if let h = try? FileHandle(forWritingTo: url) {
+        h.seekToEndOfFile()
+        h.write(data)
+        try? h.close()
+    } else {
+        try? data.write(to: url)
+    }
+}
+
 /// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一基准，
 /// 两页互切时高度不动（一缩就可能把鼠标裁出面板 → 自动收起）
 let panelBaselineHeight: CGFloat = openNotchSize.height + 36
@@ -53,14 +68,14 @@ enum PanelHeightCoordinator {
 
         if target > vm.notchSize.height {
             clearPending()
-            NSLog("[PanelHeight] 撑高 %.0f -> %.0f", vm.notchSize.height, target)
+            dlog("[PanelHeight] 撑高 %.0f -> %.0f", vm.notchSize.height, target)
             setHeight(target, vm: vm, window: window)
         } else if canShrinkSafely(to: target, window: window) {
-            NSLog("[PanelHeight] 收回到 %.0f", target)
+            dlog("[PanelHeight] 收回到 %.0f", target)
             setHeight(target, vm: vm, window: window)
             clearPending()
         } else {
-            NSLog("[PanelHeight] 指针在待收区域，挂起缩到 %.0f", target)
+            dlog("[PanelHeight] 指针在待收区域，挂起缩到 %.0f", target)
             pendingTarget = target
             pendingVM = vm
             pendingWindow = window
@@ -85,7 +100,7 @@ enum PanelHeightCoordinator {
     private static func startPolling() {
         guard pollTimer == nil else { return }
         let deadline = Date().addingTimeInterval(3.0)
-        NSLog("[PanelHeight] 观察指针最多 3s，等它离开待收区域")
+        dlog("[PanelHeight] 观察指针最多 3s，等它离开待收区域")
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in tick(deadline: deadline) }
         }
@@ -94,12 +109,12 @@ enum PanelHeightCoordinator {
     private static func tick(deadline: Date) {
         guard let target = pendingTarget, let vm = pendingVM else { clearPending(); return }
         guard vm.notchState == .open, Date() < deadline else {
-            NSLog("[PanelHeight] 放弃挂起的缩小")
+            dlog("[PanelHeight] 放弃挂起的缩小")
             clearPending()
             return
         }
         if canShrinkSafely(to: target, window: pendingWindow) {
-            NSLog("[PanelHeight] 指针已移开，收回到 %.0f", target)
+            dlog("[PanelHeight] 指针已移开，收回到 %.0f", target)
             setHeight(target, vm: vm, window: pendingWindow)
             clearPending()
         }
@@ -121,7 +136,7 @@ enum PanelHeightCoordinator {
 
     private static func resizeWindow(toContentHeight content: CGFloat, window w: NSWindow?) {
         guard let w, let screenFrame = (w.screen ?? NSScreen.main)?.frame else {
-            NSLog("[PanelHeight] 拿不到窗口/屏幕，跳过 reshape")
+            dlog("[PanelHeight] 拿不到窗口/屏幕，跳过 reshape")
             return
         }
         let target = content + shadowPadding
@@ -133,7 +148,7 @@ enum PanelHeightCoordinator {
         f.origin.y = screenFrame.maxY - target
         f.origin.x = screenFrame.midX - f.size.width / 2
 
-        NSLog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f）", w.frame.height, target, content)
+        dlog("[PanelHeight] 窗口高度 %.0f -> %.0f（内容 %.0f）", w.frame.height, target, content)
         if shrinking {
             // 缩短时等形状动画收完再收窗口，否则动画中途内容会被裁
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
@@ -431,7 +446,7 @@ struct AIPanelView: View {
             ForEach(links) { link in
                 Button {
                     if let u = URL(string: link.url) {
-                        NSLog("[AILink] 打开 %@", link.url)
+                        dlog("[AILink] 打开 %@", link.url)
                         NSWorkspace.shared.open(u)
                     }
                 } label: {
@@ -454,7 +469,7 @@ struct AIPanelView: View {
     private func reportContentHeight(_ h: CGFloat) {
         guard abs(h - contentHeight) > 0.5 else { return }
         contentHeight = h
-        NSLog("[AIPanel] 内容自然高度 %.1f", h)
+        dlog("[AIPanel] 内容自然高度 %.1f", h)
         applyPanelHeight()
     }
 
@@ -463,7 +478,7 @@ struct AIPanelView: View {
         let target = min(max(contentHeight + chromeHeight, panelBaselineHeight), maxPanelContentHeight)
         guard abs(target - appliedHeight) > 0.5 else { return }
         appliedHeight = target
-        NSLog("[AIPanel] 内容 %.0f -> 面板 %.0f", contentHeight, target)
+        dlog("[AIPanel] 内容 %.0f -> 面板 %.0f", contentHeight, target)
         PanelHeightCoordinator.apply(contentHeight: target, vm: vm, window: hostWindow)
     }
 
@@ -545,10 +560,10 @@ struct AIPanelView: View {
                 // 模型判定的动作（只认 open + http(s)，服务端已限量 5 条）
                 let opens = (parsed?.actions ?? []).filter { $0.type == "open" }
                 if !opens.isEmpty {
-                    NSLog("[AIAction] 执行 %d 个打开动作", opens.count)
+                    dlog("[AIAction] 执行 %d 个打开动作", opens.count)
                     for a in opens {
                         if let u = URL(string: a.url) {
-                            NSLog("[AIAction] open %@", a.url)
+                            dlog("[AIAction] open %@", a.url)
                             NSWorkspace.shared.open(u)
                         }
                     }

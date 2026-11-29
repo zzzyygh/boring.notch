@@ -107,8 +107,8 @@ struct ContentView: View {
                         GeometryReader { g in
                             let f = g.frame(in: .global)
                             Color.clear
-                                .onAppear { NSLog("[Geo] block y=%.1f h=%.1f", f.minY, f.height) }
-                                .onChange(of: f) { _, n in NSLog("[Geo] block y=%.1f h=%.1f", n.minY, n.height) }
+                                .onAppear { dlog("[Geo] block y=%.1f h=%.1f", f.minY, f.height) }
+                                .onChange(of: f) { _, n in dlog("[Geo] block y=%.1f h=%.1f", n.minY, n.height) }
                         }
                     )
                     .clipShape(currentNotchShape)
@@ -232,8 +232,8 @@ struct ContentView: View {
             GeometryReader { g in
                 let f = g.frame(in: .global)
                 Color.clear
-                    .onAppear { NSLog("[Geo] root y=%.1f h=%.1f", f.minY, f.height) }
-                    .onChange(of: f) { _, n in NSLog("[Geo] root y=%.1f h=%.1f", n.minY, n.height) }
+                    .onAppear { dlog("[Geo] root y=%.1f h=%.1f", f.minY, f.height) }
+                    .onChange(of: f) { _, n in dlog("[Geo] root y=%.1f h=%.1f", n.minY, n.height) }
             }
         )
         .compositingGroup()
@@ -573,7 +573,7 @@ struct ContentView: View {
             }
         } else {
             if Date() < hoverSuppressedUntil {
-                NSLog("[Hover] 切页刚发生，忽略这次离场")
+                dlog("[Hover] 切页刚发生，忽略这次离场")
                 return
             }
             hoverTask = Task {

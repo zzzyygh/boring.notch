@@ -469,14 +469,14 @@ struct NotchHomeView: View {
     /// 窗口对象要显式传进来：等 0.12s 的那些闭包里再读 @State 可能还是旧值。
     private func focusQuickInput(_ window: NSWindow? = nil) {
         guard let w = window ?? hostWindow else {
-            NSLog("[HomeAI] 还没有窗口，等 WindowProbe 回调")
+            dlog("[HomeAI] 还没有窗口，等 WindowProbe 回调")
             return
         }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             w.makeKey()
             quickFocused = true
-            NSLog("[HomeAI] 焦点交给快捷输入 isKey=%d", w.isKeyWindow ? 1 : 0)
+            dlog("[HomeAI] 焦点交给快捷输入 isKey=%d", w.isKeyWindow ? 1 : 0)
         }
     }
 
@@ -493,7 +493,7 @@ struct NotchHomeView: View {
     private func submitQuick() {
         let t = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        NSLog("[HomeAI] 快捷提问 %d 字，切到 AI 页", t.count)
+        dlog("[HomeAI] 快捷提问 %d 字，切到 AI 页", t.count)
         AIQuickSubmit.shared.queue(t)
         quickText = ""
         quickFocused = false
