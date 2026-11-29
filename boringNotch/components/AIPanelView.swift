@@ -128,12 +128,19 @@ enum PanelHeightCoordinator {
     }
 
     private static func setHeight(_ content: CGFloat, vm: BoringViewModel, window: NSWindow?) {
-        // 内容已经钉在顶部，动画不会再出现「下沉/露空」，所以给回非线性手感。
-        // 曲线与打开时的 spring 同族，切换时不突兀。
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.86, blendDuration: 0)) {
-            vm.setPanelContentHeight(content)
+        let growing = content > vm.notchSize.height
+        let spring = Animation.spring(response: 0.42, dampingFraction: 0.86, blendDuration: 0)
+
+        // 顺序很关键：SwiftUI 的根视图会被内容撑高，如果窗口还没跟上，
+        // 内容就会在矮窗口里垂直居中（日志实测 y=-191 → 0），表现为整体下沉。
+        // 所以长高时先把窗口撑到位，再让内容长；缩小时反过来，形状先收、窗口延迟 0.5s 再收。
+        if growing {
+            resizeWindow(toContentHeight: content, window: window)
+            withAnimation(spring) { vm.setPanelContentHeight(content) }
+        } else {
+            withAnimation(spring) { vm.setPanelContentHeight(content) }
+            resizeWindow(toContentHeight: content, window: window)
         }
-        resizeWindow(toContentHeight: content, window: window)
     }
 
     private static func resizeWindow(toContentHeight content: CGFloat, window w: NSWindow?) {
