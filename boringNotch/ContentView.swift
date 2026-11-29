@@ -103,6 +103,14 @@ struct ContentView: View {
                     )
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
                     .background(.black)
+                    .overlay(
+                        GeometryReader { g in
+                            let f = g.frame(in: .global)
+                            Color.clear
+                                .onAppear { NSLog("[Geo] block y=%.1f h=%.1f", f.minY, f.height) }
+                                .onChange(of: f) { _, n in NSLog("[Geo] block y=%.1f h=%.1f", n.minY, n.height) }
+                        }
+                    )
                     .clipShape(currentNotchShape)
                     .overlay(alignment: .top) {
                         Rectangle()
@@ -220,6 +228,14 @@ struct ContentView: View {
         // 窗口比内容高时（自适应长高/回落期间）必须把内容钉在顶部：
         // 否则 NSHostingView 会把它垂直居中，表现为「整体下沉、上半截消失、再填回来」
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(
+            GeometryReader { g in
+                let f = g.frame(in: .global)
+                Color.clear
+                    .onAppear { NSLog("[Geo] root y=%.1f h=%.1f", f.minY, f.height) }
+                    .onChange(of: f) { _, n in NSLog("[Geo] root y=%.1f h=%.1f", n.minY, n.height) }
+            }
+        )
         .compositingGroup()
         .scaleEffect(
             x: gestureScale,
