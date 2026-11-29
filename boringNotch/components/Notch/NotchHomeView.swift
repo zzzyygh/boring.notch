@@ -458,27 +458,25 @@ struct NotchHomeView: View {
         .onChange(of: vm.notchState) { _, state in
             if state == .closed { PanelHeightCoordinator.reset(vm: vm, window: hostWindow) }
         }
-        .onChange(of: hostWindow) { _, _ in
-            if coordinator.currentView == .home, vm.notchState == .open { applyHeight() }
+        .onChange(of: hostWindow) { _, w in
+            guard coordinator.currentView == .home, vm.notchState == .open else { return }
+            applyHeight()
+            focusQuickInput(w)       // WindowProbe 一拿到窗口就补一次聚焦
         }
     }
 
-    /// 面板默认不是 key window，输入框拿不到键盘焦点 —— 进首页就把焦点交给它，直接能打字
-    private func focusQuickInput() {
+    /// 面板默认不是 key window，输入框拿不到键盘焦点 —— 进首页就把焦点交给它，直接能打字。
+    /// 窗口对象要显式传进来：等 0.12s 的那些闭包里再读 @State 可能还是旧值。
+    private func focusQuickInput(_ window: NSWindow? = nil) {
+        guard let w = window ?? hostWindow else {
+            NSLog("[HomeAI] 还没有窗口，等 WindowProbe 回调")
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            if hostWindow == nil {
-                // WindowProbe 还没回调，再等一轮
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    hostWindow?.makeKey()
-                    quickFocused = true
-                    NSLog("[HomeAI] 焦点交给快捷输入（重试）window=%d", hostWindow == nil ? 0 : 1)
-                }
-                return
-            }
-            hostWindow?.makeKey()
+            w.makeKey()
             quickFocused = true
-            NSLog("[HomeAI] 焦点交给快捷输入 window=1")
+            NSLog("[HomeAI] 焦点交给快捷输入 isKey=%d", w.isKeyWindow ? 1 : 0)
         }
     }
 
