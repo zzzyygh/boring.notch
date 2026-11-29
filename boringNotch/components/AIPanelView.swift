@@ -37,7 +37,8 @@ struct AIPanelView: View {
     @State private var errorText: String = ""
     @State private var isLoading: Bool = false
     @FocusState private var inputFocused: Bool
-    @State private var turns: [AITurn] = []
+    @ObservedObject private var store = AIChatStore.shared
+    @EnvironmentObject private var vm: BoringViewModel
     @State private var lastQuestion: String = ""
     @State private var lastProvider: String = ""
     @State private var useWeb: Bool = true
@@ -73,6 +74,16 @@ struct AIPanelView: View {
                 .buttonStyle(.plain)
                 .help("AI 设置")
 
+                Button(action: {
+                    SharingStateManager.shared.preventNotchClose = false
+                    vm.close()
+                }) {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
+
                 if isLoading {
                     ProgressView().controlSize(.small)
                 } else {
@@ -84,13 +95,13 @@ struct AIPanelView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if turns.isEmpty && answer.isEmpty && errorText.isEmpty {
+                    if store.turns.isEmpty && answer.isEmpty && errorText.isEmpty {
                         Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
 
-                    ForEach(turns) { turn in
+                    ForEach(store.turns) { turn in
                         VStack(alignment: .leading, spacing: 3) {
                             Text("问：" + turn.question)
                                 .font(.system(size: 11, weight: .semibold))
@@ -127,8 +138,8 @@ struct AIPanelView: View {
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
-            // AI 页停留期间不要让刘海因为鼠标移开而收起
-            SharingStateManager.shared.preventNotchClose = true
+            // 刚进 AI 页不算“正在使用”，仍然允许鼠标移开后自动收起
+            updatePin()
             // 切到 AI 页就直接可以输入：先让本 app 拿到键盘，再把焦点放进输入框
             NSApp.activate(ignoringOtherApps: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -138,15 +149,23 @@ struct AIPanelView: View {
         .onDisappear {
             SharingStateManager.shared.preventNotchClose = false
         }
+        .onChange(of: question) { _, _ in updatePin() }
+        .onChange(of: isLoading) { _, _ in updatePin() }
+    }
+
+    /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
+    private func updatePin() {
+        let typing = !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        SharingStateManager.shared.preventNotchClose = typing || isLoading
     }
 
     private func send() async {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
 
-        // 上一轮的答案归档进历史
+        // 上一轮的答案归档进历史（持久化）
         if !answer.isEmpty {
-            turns.append(AITurn(question: lastQuestion, answer: answer, provider: lastProvider))
+            store.append(question: lastQuestion, answer: answer, provider: lastProvider)
             answer = ""
         }
         lastQuestion = q
@@ -469,5 +488,40 @@ struct MarkdownText: View {
             return Text(attributed)
         }
         return Text(s)
+    }
+}
+
+
+// MARK: - 会话历史（跨窗口开关保留）
+private struct StoredTurn: Codable { let q: String; let a: String; let p: String }
+
+final class AIChatStore: ObservableObject {
+    static let shared = AIChatStore()
+    @Published var turns: [AITurn] = []
+
+    private let key = "aiChatTurns"
+    private let limit = 20
+
+    private init() { load() }
+
+    func append(question: String, answer: String, provider: String) {
+        turns.append(AITurn(question: question, answer: answer, provider: provider))
+        if turns.count > limit { turns.removeFirst(turns.count - limit) }
+        save()
+    }
+
+    func clear() { turns.removeAll(); save() }
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let arr = try? JSONDecoder().decode([StoredTurn].self, from: data) else { return }
+        turns = arr.map { AITurn(question: $0.q, answer: $0.a, provider: $0.p) }
+    }
+
+    private func save() {
+        let arr = turns.map { StoredTurn(q: $0.question, a: $0.answer, p: $0.provider) }
+        if let data = try? JSONEncoder().encode(arr) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 }
