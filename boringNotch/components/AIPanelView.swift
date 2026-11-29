@@ -30,6 +30,17 @@ struct AIPanelView: View {
     @FocusState private var inputFocused: Bool
     @State private var useWeb: Bool = false
 
+    // 设置面板
+    @State private var showSettings = false
+    @State private var cfgBase = ""
+    @State private var cfgModel = ""
+    @State private var cfgKey = ""
+    @State private var cfgTavily = ""
+    @State private var cfgStyle = "openai"
+    @State private var cfgStatus = ""
+    @State private var cfgHasKey = false
+    @State private var cfgHasTavily = false
+
     /// 本地服务目录（内含 server.js）。可在 defaults 里改。
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
         "/Users/zzzyy/Developer/MINIMAX/.work/notch-ai"
@@ -51,6 +62,17 @@ struct AIPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .help(useWeb ? "联网已开启" : "联网已关闭")
+
+                Button(action: {
+                    cfgStatus = ""
+                    showSettings = true
+                    Task { await loadConfig() }
+                }) {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("AI 设置")
 
                 if isLoading {
                     ProgressView().controlSize(.small)
@@ -90,6 +112,7 @@ struct AIPanelView: View {
                 inputFocused = true
             }
         }
+        .sheet(isPresented: $showSettings) { settingsSheet }
     }
 
     private func send() async {
@@ -159,6 +182,101 @@ struct AIPanelView: View {
             return (resp as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false
+        }
+    }
+
+    // MARK: - 设置
+    private var settingsSheet: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("AI 设置").font(.headline)
+            Text("配置保存在本地服务的 .env 里，不写进 app。密钥留空表示保持不变。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow {
+                    Text("接口").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Picker("", selection: $cfgStyle) {
+                        Text("OpenAI 兼容").tag("openai")
+                        Text("Anthropic").tag("anthropic")
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+                GridRow {
+                    Text("Base URL").font(.system(size: 11)).foregroundStyle(.secondary)
+                    TextField("https://…", text: $cfgBase).textFieldStyle(.roundedBorder)
+                }
+                GridRow {
+                    Text("模型").font(.system(size: 11)).foregroundStyle(.secondary)
+                    TextField("模型名", text: $cfgModel).textFieldStyle(.roundedBorder)
+                }
+                GridRow {
+                    Text("API Key").font(.system(size: 11)).foregroundStyle(.secondary)
+                    SecureField(cfgHasKey ? "已配置，留空不改" : "未配置", text: $cfgKey)
+                        .textFieldStyle(.roundedBorder)
+                }
+                GridRow {
+                    Text("Tavily Key").font(.system(size: 11)).foregroundStyle(.secondary)
+                    SecureField(cfgHasTavily ? "已配置，留空不改" : "留空则用必应兜底", text: $cfgTavily)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            HStack {
+                Text(cfgStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Button("取消") { showSettings = false }
+                Button("保存") { Task { await saveConfig() } }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+    }
+
+    private func loadConfig() async {
+        guard let url = URL(string: "http://127.0.0.1:47821/api/config") else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            struct Cfg: Decodable { let style: String; let baseUrl: String; let model: String; let hasKey: Bool; let hasTavily: Bool }
+            let c = try JSONDecoder().decode(Cfg.self, from: data)
+            cfgStyle = c.style
+            cfgBase = c.baseUrl
+            cfgModel = c.model
+            cfgHasKey = c.hasKey
+            cfgHasTavily = c.hasTavily
+            cfgKey = ""
+            cfgTavily = ""
+            cfgStatus = c.hasKey ? "已配置模型" : "还没有配置模型"
+        } catch {
+            cfgStatus = "读不到服务：先启动 notch-ai"
+        }
+    }
+
+    private func saveConfig() async {
+        guard let url = URL(string: "http://127.0.0.1:47821/api/config") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        struct Payload: Encodable { let style, baseUrl, model, apiKey, tavilyKey: String }
+        req.httpBody = try? JSONEncoder().encode(Payload(
+            style: cfgStyle, baseUrl: cfgBase, model: cfgModel,
+            apiKey: cfgKey, tavilyKey: cfgTavily))
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                cfgStatus = "保存失败"
+                return
+            }
+            struct Saved: Decodable { let saved: Bool; let hasKey: Bool; let hasTavily: Bool; let search: String }
+            let s = try JSONDecoder().decode(Saved.self, from: data)
+            cfgHasKey = s.hasKey
+            cfgHasTavily = s.hasTavily
+            cfgKey = ""; cfgTavily = ""
+            cfgStatus = s.saved ? "已保存 · 搜索：\(s.search)" : "已生效但写文件失败"
+        } catch {
+            cfgStatus = "保存出错：\(error.localizedDescription)"
         }
     }
 }
