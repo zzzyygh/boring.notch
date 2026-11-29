@@ -1,0 +1,74 @@
+name: ci-unsigned-build
+
+# 只在本分支触发，避免污染上游的 cicd（它监听所有分支）
+on:
+  push:
+    branches: [ci-unsigned-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsandboxed app
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          echo "== sw_vers =="; sw_vers
+          echo "== xcodebuild =="; xcodebuild -version || true
+          echo "== xcode-select =="; xcode-select -p
+          echo "== targets =="; xcodebuild -list -project boringNotch.xcodeproj || true
+
+      - name: Resolve SPM packages
+        run: |
+          xcodebuild -resolvePackageDependencies -project boringNotch.xcodeproj -scheme boringNotch \
+            || xcodebuild -resolvePackageDependencies -project boringNotch.xcodeproj
+
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project boringNotch.xcodeproj \
+            -target boringNotch \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tail -80
+
+      - name: Ad-hoc sign
+        run: |
+          APP=$(find build/Build/Products/Release -maxdepth 1 -name "*.app" | head -1)
+          if [ -z "$APP" ]; then echo "没有找到 .app"; ls -R build/Build/Products | head -40; exit 1; fi
+          echo "APP=$APP"
+
+          if [ -d "$APP/Contents/XPCServices" ]; then
+            find "$APP/Contents/XPCServices" -maxdepth 1 -name "*.xpc" -print -exec codesign --force --deep --sign - {} \; || true
+          fi
+
+          # 不带 entitlements 重签：等于去掉沙盒，本地个人使用更省事
+          codesign --force --deep --sign - "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | head -20
+          echo "== 结构 =="; ls "$APP/Contents" | head
+
+      - name: Package
+        run: |
+          APP=$(find build/Build/Products/Release -maxdepth 1 -name "*.app" | head -1)
+          NAME=$(basename "$APP" .app)
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "${NAME}.zip"
+          ls -lh "${NAME}.zip"
+          echo "ZIP=${NAME}.zip" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boringNotch-unsigned
+          path: ${{ env.ZIP }}
+          retention-days: 14
