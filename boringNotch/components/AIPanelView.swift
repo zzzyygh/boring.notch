@@ -209,12 +209,20 @@ struct AIAction: Decodable {
     let quietEndHour: Int?
 }
 
+/// 本机书签/历史命中（只用于面板展示，不会发给模型）
+struct LocalHit: Decodable {
+    let title: String?
+    let url: String?
+    let source: String?
+}
+
 struct AIResponse: Decodable {
     let answer: String?
     let error: String?
     let searchProvider: String?
     let sources: [AISource]?
     let actions: [AIAction]?
+    let localHits: [LocalHit]?
 }
 
 /// 回答下方可以点的链接
@@ -222,6 +230,8 @@ struct AILink: Codable, Identifiable, Hashable {
     var id: String { url }
     let title: String
     let url: String
+    /// 「Chrome 书签」这类来源备注（本机匹配才有）
+    var note: String? = nil
 }
 
 struct AITurn: Identifiable {
@@ -230,6 +240,8 @@ struct AITurn: Identifiable {
     let answer: String
     let provider: String
     var links: [AILink] = []
+    /// 本机书签/历史的命中（本地匹配，未经过模型）
+    var localHits: [AILink] = []
 }
 
 @MainActor
@@ -266,6 +278,7 @@ struct AIPanelView: View {
     static func providerLabel(_ p: String) -> String? {
         switch p {
         case "tavily": return "Tavily"
+        case "local": return "本机书签/历史"
         case "bing": return "必应"
         case "": return nil
         case "none", "skipped": return nil
@@ -298,6 +311,15 @@ struct AIPanelView: View {
                                 MarkdownText(text: turn.answer)
                                     .font(.system(size: 11))
                                 if !turn.links.isEmpty { linkRows(turn.links) }
+                                if !turn.localHits.isEmpty {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("本机匹配（只在本地检索，未发送给模型）")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(.tertiary)
+                                        linkRows(turn.localHits)
+                                    }
+                                    .padding(.top, 3)
+                                }
                                 // 只有真拿到检索结果才标来源：none/skipped 都不是「来源」
                                 if let label = Self.providerLabel(turn.provider) {
                                     Text("来源：" + label)
@@ -512,6 +534,12 @@ struct AIPanelView: View {
                             .font(.system(size: 10))
                             .lineLimit(1)
                             .truncationMode(.middle)
+                        if let note = link.note {
+                            Text("· " + note)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     }
                     .foregroundStyle(Color.accentColor)
                 }
@@ -624,8 +652,14 @@ struct AIPanelView: View {
             } else {
                 // 答案立刻落库：面板收起不会丢这一轮
                 let links = Self.links(from: parsed?.sources)
+                let hits = (parsed?.localHits ?? []).compactMap { h -> AILink? in
+                    guard let u = h.url?.trimmingCharacters(in: .whitespacesAndNewlines), !u.isEmpty else { return nil }
+                    let t = (h.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return AILink(title: t.isEmpty ? u : t, url: u, note: h.source)
+                }
+                if !hits.isEmpty { dlog("[AIPanel] 本机命中 %d 条（未发给模型）", hits.count) }
                 store.append(question: q, answer: trimmed,
-                             provider: parsed?.searchProvider ?? "", links: links)
+                             provider: parsed?.searchProvider ?? "", links: links, localHits: hits)
 
                 // 模型判定的动作（服务端已做白名单与限量）
                 var notes: [String] = []
@@ -1003,8 +1037,9 @@ private struct StoredTurn: Codable {
     let q: String
     let a: String
     let p: String
-    /// 旧数据没有这个字段 → 解码成 nil，保证历史不丢
+    /// 旧数据没有这些字段 → 解码成 nil，保证历史不丢
     let l: [AILink]?
+    let lh: [AILink]?
 }
 
 @MainActor
@@ -1017,8 +1052,10 @@ final class AIChatStore: ObservableObject {
 
     private init() { load() }
 
-    func append(question: String, answer: String, provider: String, links: [AILink] = []) {
-        turns.append(AITurn(question: question, answer: answer, provider: provider, links: links))
+    func append(question: String, answer: String, provider: String,
+                links: [AILink] = [], localHits: [AILink] = []) {
+        turns.append(AITurn(question: question, answer: answer, provider: provider,
+                            links: links, localHits: localHits))
         if turns.count > limit { turns.removeFirst(turns.count - limit) }
         save()
     }
@@ -1028,11 +1065,13 @@ final class AIChatStore: ObservableObject {
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: key),
               let arr = try? JSONDecoder().decode([StoredTurn].self, from: data) else { return }
-        turns = arr.map { AITurn(question: $0.q, answer: $0.a, provider: $0.p, links: $0.l ?? []) }
+        turns = arr.map { AITurn(question: $0.q, answer: $0.a, provider: $0.p,
+                                 links: $0.l ?? [], localHits: $0.lh ?? []) }
     }
 
     private func save() {
-        let arr = turns.map { StoredTurn(q: $0.question, a: $0.answer, p: $0.provider, l: $0.links) }
+        let arr = turns.map { StoredTurn(q: $0.question, a: $0.answer, p: $0.provider,
+                                         l: $0.links, lh: $0.localHits) }
         if let data = try? JSONEncoder().encode(arr) {
             UserDefaults.standard.set(data, forKey: key)
         }
