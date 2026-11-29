@@ -89,7 +89,8 @@ private struct ScrollMonitor: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self, weak view] event in
                 guard let self = self, event.window === view?.window else { return event }
                 // AI 页需要滚动看长回复，此时手势让位给内容区
-                if SharingStateManager.shared.preventNotchClose { return event }
+                // AI 页整页禁用下滑收起：长回复需要自由滚动
+                if BoringViewCoordinator.shared.currentView == .ai { return event }
                 self.handleScroll(event)
                 return event
             }

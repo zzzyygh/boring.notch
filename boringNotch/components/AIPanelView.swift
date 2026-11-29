@@ -39,6 +39,7 @@ struct AIPanelView: View {
     @FocusState private var inputFocused: Bool
     @ObservedObject private var store = AIChatStore.shared
     @EnvironmentObject private var vm: BoringViewModel
+    @State private var hostWindow: NSWindow?
     @State private var lastQuestion: String = ""
     @State private var lastProvider: String = ""
     @State private var useWeb: Bool = true
@@ -132,8 +133,17 @@ struct AIPanelView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: AIContentHeightKey.self, value: g.size.height)
+                    }
+                )
+            }
+            .onPreferenceChange(AIContentHeightKey.self) { h in
+                adaptHeight(contentHeight: h)
             }
         }
+        .background(WindowAccessor { hostWindow = $0 })
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -148,9 +158,39 @@ struct AIPanelView: View {
         }
         .onDisappear {
             SharingStateManager.shared.preventNotchClose = false
+            restoreHeight()
         }
         .onChange(of: question) { _, _ in updatePin() }
         .onChange(of: isLoading) { _, _ in updatePin() }
+    }
+
+    /// 按内容高度调整面板（B 方案）：顶边锚定，向上长高，最高 400pt。
+    private func adaptHeight(contentHeight: CGFloat) {
+        guard vm.notchState == .open else { return }
+        let chrome: CGFloat = 96                      // 输入行 + 分割线 + 内边距
+        let target = min(400, max(openNotchSize.height, contentHeight + chrome))
+        guard abs(target - vm.notchSize.height) > 6 else { return }
+
+        vm.notchSize.height = target
+        resizeWindow(to: target)
+    }
+
+    private func resizeWindow(to contentHeight: CGFloat) {
+        guard let window = hostWindow else { return }
+        let screenMaxY = window.screen?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 0
+        var frame = window.frame
+        frame.size.height = contentHeight + shadowPadding
+        frame.origin.y = screenMaxY - frame.height
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            window.animator().setFrame(frame, display: true)
+        }
+    }
+
+    private func restoreHeight() {
+        vm.notchSize.height = openNotchSize.height
+        guard hostWindow != nil else { return }
+        resizeWindow(to: openNotchSize.height)
     }
 
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
@@ -524,4 +564,24 @@ final class AIChatStore: ObservableObject {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
+}
+
+// MARK: - B 方案辅助
+struct AIContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+struct WindowAccessor: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onWindow(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
