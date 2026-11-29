@@ -251,6 +251,8 @@ struct AIPanelView: View {
     @State private var appliedHeight: CGFloat = 0
     /// 窗口对象还没到手时最多重试几次（AI 页 onAppear 早于视图挂到窗口上）
     @State private var windowRetries: Int = 0
+    /// 上一次主动申请高度的时间，用来忽略自家动画期间的高度回调
+    @State private var lastApplyAt: Date = .distantPast
 
     /// 本地服务目录（内含 server.js），自启时用
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
@@ -433,6 +435,15 @@ struct AIPanelView: View {
         .onChange(of: vm.notchState) { _, state in
             if state == .closed { resetPanelHeight() }
         }
+        .onChange(of: vm.notchSize.height) { _, h in
+            // 别处再次调用 open() 会把高度重置回基准（日志实测：620 → 226，且没有经过我们）。
+            // 这里补回来，否则第二次进 AI 页就永远长不高。
+            guard vm.notchState == .open, contentHeight > 0 else { return }
+            guard Date().timeIntervalSince(lastApplyAt) > 0.6 else { return }
+            guard h < targetHeight - 8 else { return }
+            dlog("[AIPanel] 高度被外部重置为 %.0f，重新申请 %.0f", h, targetHeight)
+            applyPanelHeight(force: true)
+        }
         .onChange(of: hostWindow) { _, w in
             guard w != nil else { return }
             appliedHeight = 0      // 窗口刚到手，允许用同一目标高度再申请一次（否则会被去重挡掉）
@@ -516,7 +527,12 @@ struct AIPanelView: View {
         applyPanelHeight()
     }
 
-    private func applyPanelHeight() {
+    /// 面板想要的高度（内容 + 固定 chrome，夹在基准与上限之间）
+    private var targetHeight: CGFloat {
+        min(max(contentHeight + chromeHeight, panelBaselineHeight), maxPanelContentHeight)
+    }
+
+    private func applyPanelHeight(force: Bool = false) {
         guard vm.notchState == .open, contentHeight > 0 else { return }
         if hostWindow == nil {
             // 视图刚插入、WindowProbe 还没回调：隔一小会儿再来，别静默放弃
@@ -526,9 +542,10 @@ struct AIPanelView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { applyPanelHeight() }
             return
         }
-        let target = min(max(contentHeight + chromeHeight, panelBaselineHeight), maxPanelContentHeight)
-        guard abs(target - appliedHeight) > 0.5 else { return }
+        let target = targetHeight
+        if !force, abs(target - appliedHeight) <= 0.5 { return }
         appliedHeight = target
+        lastApplyAt = Date()
         dlog("[AIPanel] 内容 %.0f -> 面板 %.0f", contentHeight, target)
         PanelHeightCoordinator.apply(contentHeight: target, vm: vm, window: hostWindow)
     }
