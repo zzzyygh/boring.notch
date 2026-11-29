@@ -29,7 +29,7 @@ func dlog(_ format: String, _ args: CVarArg...) {
 
 /// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一基准，
 /// 两页互切时高度不动（一缩就可能把鼠标裁出面板 → 自动收起）
-let panelBaselineHeight: CGFloat = openNotchSize.height + 36
+let panelBaselineHeight: CGFloat = openNotchSize.height
 
 final class AIQuickSubmit: ObservableObject {
     static let shared = AIQuickSubmit()

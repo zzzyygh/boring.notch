@@ -643,8 +643,8 @@ struct NotchHomeView: View {
         .transition(.opacity)
         .background(WindowProbe { hostWindow = $0 })
         .onAppear {
-            // 只为腾出快捷输入条的空间而长高；切页不缩回（缩回会把鼠标裁出面板 → 自动收起）
-            if coordinator.currentView == .home && vm.notchState == .open { applyHeight() }
+            // 打开高度本身已经含快捷输入条的空间（openNotchSize），这里不用再调高度，
+            // 否则会和打开时的弹簧动画叠加，看起来像「先撑开再跳一下」
             focusQuickInput()
         }
         .onDisappear {
@@ -659,7 +659,6 @@ struct NotchHomeView: View {
         }
         .onChange(of: hostWindow) { _, w in
             guard coordinator.currentView == .home, vm.notchState == .open else { return }
-            applyHeight()
             focusQuickInput(w)       // WindowProbe 一拿到窗口就补一次聚焦
         }
     }
@@ -677,14 +676,6 @@ struct NotchHomeView: View {
             quickFocused = true
             dlog("[HomeAI] 焦点交给快捷输入 isKey=%d", w.isKeyWindow ? 1 : 0)
         }
-    }
-
-    private func applyHeight() {
-        PanelHeightCoordinator.apply(
-            contentHeight: panelBaselineHeight,
-            vm: vm,
-            window: hostWindow
-        )
     }
 
     private func submitQuick() {

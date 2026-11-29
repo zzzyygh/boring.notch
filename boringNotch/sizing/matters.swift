@@ -13,7 +13,7 @@ let downloadSneakSize: CGSize = .init(width: 65, height: 1)
 let batterySneakSize: CGSize = .init(width: 160, height: 1)
 
 let shadowPadding: CGFloat = 20
-let openNotchSize: CGSize = .init(width: 640, height: 190)
+let openNotchSize: CGSize = .init(width: 640, height: 226)   // 190 是原版内容区，多出的 36 放首页快捷输入条
 /// 面板内容区最大高度：AI 长回答时自适应长高到这个上限，再长就滚动
 let maxPanelContentHeight: CGFloat = 620
 let windowSize: CGSize = .init(width: openNotchSize.width, height: openNotchSize.height + shadowPadding)
