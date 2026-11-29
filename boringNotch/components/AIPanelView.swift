@@ -12,12 +12,12 @@ import SwiftUI
 // MARK: - AI 面板
 // 调用本机 notch-ai 服务（.work/notch-ai/server.js）。
 // 放在 ContentView.swift 内是为了不手改 .xcodeproj 的 target 文件列表。
-/// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一个基准，
-/// 这样两页互切时高度完全不动（否则一缩就会把鼠标所在的那几像素裁掉 → 被判定为移出 → 自动收起）
-let panelBaselineHeight: CGFloat = openNotchSize.height + 36
-
 /// 首页快捷输入 → AI 页的一次性交接（避免两处各写一套发送逻辑）
 @MainActor
+/// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一基准，
+/// 两页互切时高度不动（一缩就可能把鼠标裁出面板 → 自动收起）
+let panelBaselineHeight: CGFloat = openNotchSize.height + 36
+
 final class AIQuickSubmit: ObservableObject {
     static let shared = AIQuickSubmit()
     private var queued: String?
@@ -35,10 +35,6 @@ final class AIQuickSubmit: ObservableObject {
 
 /// 面板高度必须「视图层 + 窗口层」一起改：只改 vm.notchSize 会被窗口高度裁掉，
 /// 只改窗口则会和 NotchShape 的圆角对不上。窗口上沿固定贴屏幕顶端。
-///
-/// 缩小的时机很关键：面板底边往上一收，鼠标若正好落在被收掉的那一段，
-/// SwiftUI 立刻判定 onHover(false)，100ms 后就把面板关了（用户看到「切页时抽一下然后自己消失」）。
-/// 所以缩小前先看指针在不在新范围里，不在就挂起，等指针移开（或面板关闭）再收。
 @MainActor
 enum PanelHeightCoordinator {
 
@@ -47,27 +43,24 @@ enum PanelHeightCoordinator {
     private static var pendingWindow: NSWindow?
     private static var pollTimer: Timer?
 
+    /// 缩小的时机很关键：面板底边往上一收，鼠标若正落在被收掉的那一段，
+    /// SwiftUI 立刻判定 onHover(false)，100ms 后把面板关掉（表现为「切页时抽一下然后自己消失」）。
+    /// 所以缩小前先看指针在不在新范围内，不在就挂起，等指针移开再收。
     static func apply(contentHeight: CGFloat, vm: BoringViewModel, window: NSWindow?) {
         guard vm.notchState == .open else { return }
         let target = max(panelBaselineHeight, min(contentHeight, maxPanelContentHeight))
-        guard abs(target - vm.notchSize.height) > 0.5 else {
-            clearPending()
-            return
-        }
+        guard abs(target - vm.notchSize.height) > 0.5 else { clearPending(); return }
 
         if target > vm.notchSize.height {
             clearPending()
             NSLog("[PanelHeight] 撑高 %.0f -> %.0f", vm.notchSize.height, target)
             setHeight(target, vm: vm, window: window)
-            return
-        }
-
-        if canShrinkSafely(to: target, window: window) {
+        } else if canShrinkSafely(to: target, window: window) {
             NSLog("[PanelHeight] 收回到 %.0f", target)
             setHeight(target, vm: vm, window: window)
             clearPending()
         } else {
-            NSLog("[PanelHeight] 指针在待收区域，挂起缩到 %.0f，等它移开", target)
+            NSLog("[PanelHeight] 指针在待收区域，挂起缩到 %.0f", target)
             pendingTarget = target
             pendingVM = vm
             pendingWindow = window
@@ -81,30 +74,27 @@ enum PanelHeightCoordinator {
         resizeWindow(toContentHeight: openNotchSize.height, window: window)
     }
 
-    // MARK: - 缩小前的指针安全检查
-
-    /// 指针必须在缩小后的可视范围内（留 14px 余量），否则会触发 onHover(false)
+    /// 指针必须落在缩小后的可视范围内（留 14px 余量），否则会触发 onHover(false)
     private static func canShrinkSafely(to target: CGFloat, window: NSWindow?) -> Bool {
         guard let w = window, let screenFrame = (w.screen ?? NSScreen.main)?.frame else { return true }
-        let mouse = NSEvent.mouseLocation
-        let newHeight = target + shadowPadding
-        let bottom = screenFrame.maxY - newHeight
-        return mouse.y > bottom + 14 && mouse.y < screenFrame.maxY
+        let y = NSEvent.mouseLocation.y
+        let bottom = screenFrame.maxY - (target + shadowPadding)
+        return y > bottom + 14 && y < screenFrame.maxY
     }
 
     private static func startPolling() {
         guard pollTimer == nil else { return }
         let deadline = Date().addingTimeInterval(3.0)
-        NSLog("[PanelHeight] 开始观察指针（最多 3s）")
+        NSLog("[PanelHeight] 观察指针最多 3s，等它离开待收区域")
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            MainActor.assumeIsolated { tick(deadline: deadline) }
+            Task { @MainActor in tick(deadline: deadline) }
         }
     }
 
     private static func tick(deadline: Date) {
         guard let target = pendingTarget, let vm = pendingVM else { clearPending(); return }
         guard vm.notchState == .open, Date() < deadline else {
-            NSLog("[PanelHeight] 放弃挂起的缩小（%d）", vm.notchState == .open ? 1 : 0)
+            NSLog("[PanelHeight] 放弃挂起的缩小")
             clearPending()
             return
         }
@@ -124,7 +114,7 @@ enum PanelHeightCoordinator {
     }
 
     private static func setHeight(_ content: CGFloat, vm: BoringViewModel, window: NSWindow?) {
-        // 挂起的缩小是定时器触发的，不在视图的 withAnimation 里，这里补上
+        // 挂起的缩小由定时器触发，不在视图的 withAnimation 里，这里补上动画
         withAnimation(.smooth(duration: 0.2)) { vm.setPanelContentHeight(content) }
         resizeWindow(toContentHeight: content, window: window)
     }
@@ -149,6 +139,383 @@ enum PanelHeightCoordinator {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { w.setFrame(f, display: true) }
         } else {
             w.setFrame(f, display: true)
+        }
+    }
+}
+
+struct AIMessage: Codable {
+    let role: String
+    let content: String
+}
+
+struct AIRequest: Encodable {
+    let question: String
+    let web: Bool
+    let history: [AIMessage]
+}
+
+struct AIResponse: Decodable {
+    let answer: String?
+    let error: String?
+    let searchProvider: String?
+}
+
+struct AITurn: Identifiable {
+    let id = UUID()
+    let question: String
+    let answer: String
+    let provider: String
+}
+
+@MainActor
+struct AIPanelView: View {
+    @State private var question: String = ""
+    @State private var errorText: String = ""
+    @State private var isLoading: Bool = false
+    @FocusState private var inputFocused: Bool
+    @ObservedObject private var store = AIChatStore.shared
+    @ObservedObject private var coordinator = BoringViewCoordinator.shared
+    @EnvironmentObject private var vm: BoringViewModel
+    @State private var pendingQuestion: String = ""
+    @State private var failedQuestion: String = ""
+    @State private var useWeb: Bool = true
+    @State private var hostWindow: NSWindow?
+    /// ScrollView 内内容的自然高度（与视口无关，所以不会形成反馈环）
+    @State private var contentHeight: CGFloat = 0
+    /// 已经申请过的面板高度，避免重复 setFrame
+    @State private var appliedHeight: CGFloat = 0
+
+    /// 本地服务目录（内含 server.js），自启时用
+    @AppStorage("aiServiceDir") private var aiServiceDir: String =
+        "/Users/zzzyy/Developer/MINIMAX/.work/notch-ai"
+
+    private let endpoint = URL(string: "http://127.0.0.1:47821/api/ask")!
+
+    /// 服务端把「跳过检索」标成 skipped、失败标成 none，这些都不该显示成来源
+    static func providerLabel(_ p: String) -> String? {
+        switch p {
+        case "tavily": return "Tavily"
+        case "bing": return "必应"
+        case "": return nil
+        case "none", "skipped": return nil
+        default: return p
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.secondary)
+                TextField("问点什么…", text: $question)
+                    .textFieldStyle(.plain)
+                    .focused($inputFocused)
+                    .disabled(isLoading)
+                    .onSubmit { Task { await send() } }
+                Button(action: { useWeb.toggle() }) {
+                    Image(systemName: useWeb ? "globe.badge.chevron.backward" : "globe")
+                        .foregroundStyle(useWeb ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(useWeb ? "允许联网：由模型判断这条问题要不要真搜" : "不联网：只用模型自身知识")
+
+                Button(action: {
+                    AISettingsWindowController.shared.show()
+                }) {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("AI 设置")
+
+                Button(action: {
+                    SharingStateManager.shared.aiPanelPinned = false
+                    vm.close()
+                }) {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("关闭")
+
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("问") { Task { await send() } }
+                        .buttonStyle(.borderless)
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if store.turns.isEmpty && pendingQuestion.isEmpty && errorText.isEmpty {
+                            Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        ForEach(store.turns) { turn in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("问：" + turn.question)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                MarkdownText(text: turn.answer)
+                                    .font(.system(size: 11))
+                                // 只有真拿到检索结果才标来源：none/skipped 都不是「来源」
+                                if let label = Self.providerLabel(turn.provider) {
+                                    Text("来源：" + label)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .id(turn.id)
+                            Divider()
+                        }
+
+                        if !pendingQuestion.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("问：" + pendingQuestion)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                if isLoading {
+                                    HStack(spacing: 5) {
+                                        ProgressView().controlSize(.small)
+                                        Text("思考中…").font(.system(size: 11)).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .id("pending")
+                        }
+
+                        if !errorText.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if !failedQuestion.isEmpty {
+                                    Text("问：" + failedQuestion)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(errorText)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red)
+                            }
+                            .id("aiError")
+                        }
+
+                        Color.clear.frame(height: 1).id("aiBottom")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        // ScrollView 的内容按理想高度布局，这里量到的就是「全文需要多高」
+                        GeometryReader { g in
+                            Color.clear
+                                .onAppear { reportContentHeight(g.size.height) }
+                                .onChange(of: g.size.height) { _, h in reportContentHeight(h) }
+                        }
+                    )
+                }
+                .onChange(of: store.turns.last?.id) { _, _ in
+                    withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) }
+                }
+                .onAppear {
+                    // 打开面板时定位到最新一条
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        proxy.scrollTo("aiBottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: isLoading) { _, loading in
+                    if loading { withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) } }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(WindowProbe { hostWindow = $0 })
+        .onAppear {
+            // 刚进 AI 页不算“正在使用”，仍然允许鼠标移开后自动收起
+            updatePin()
+            applyPanelHeight()          // 历史里的长回答，进来就按内容高度撑开
+            if let queued = AIQuickSubmit.shared.take() {
+                question = queued
+                Task { await send() }
+            }
+            // 切到 AI 页直接可输入：先激活 app，再让面板成为 key window，最后抢焦点
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                hostWindow?.makeKey()
+                inputFocused = true
+            }
+        }
+        .onDisappear {
+            SharingStateManager.shared.aiPanelPinned = false
+            // 只在面板已经关闭时收回窗口：切页时缩高会把鼠标裁出面板 → 自动收起
+            if vm.notchState == .closed {
+                resetPanelHeight()
+                hostWindow?.resignKey()      // 键盘焦点还回上一个 app
+            }
+        }
+        .onChange(of: vm.notchState) { _, state in
+            if state == .closed { resetPanelHeight() }
+        }
+        .onChange(of: hostWindow) { _, _ in applyPanelHeight() }
+        .onChange(of: question) { _, _ in updatePin() }
+        .onChange(of: isLoading) { _, _ in updatePin() }
+        .onChange(of: errorText) { _, _ in updatePin() }
+    }
+
+    // MARK: - 自适应高度
+    // 高度是三层联动的：vm.notchSize（裁剪/形状） + 窗口 frame（内容上限） + ContentView 的 maxHeight。
+    // 只改视图层会脱节（内容被裁、圆角丢失），所以这里三层一起改：先量内容高度，
+    // 再给 viewModel 设新高度，最后按「上沿贴屏幕顶」重设窗口 frame。
+
+    /// 顶部输入行 + 分隔线 + 间距 + 底部内边距的固定高度（估多了只是多几像素空白，估少了会裁）
+    private let chromeHeight: CGFloat = 74
+
+    private func reportContentHeight(_ h: CGFloat) {
+        guard abs(h - contentHeight) > 0.5 else { return }
+        contentHeight = h
+        NSLog("[AIPanel] 内容自然高度 %.1f", h)
+        applyPanelHeight()
+    }
+
+    private func applyPanelHeight() {
+        guard vm.notchState == .open, contentHeight > 0 else { return }
+        let target = min(max(contentHeight + chromeHeight, panelBaselineHeight), maxPanelContentHeight)
+        guard abs(target - appliedHeight) > 0.5 else { return }
+        appliedHeight = target
+        NSLog("[AIPanel] 内容 %.0f -> 面板 %.0f", contentHeight, target)
+        PanelHeightCoordinator.apply(contentHeight: target, vm: vm, window: hostWindow)
+    }
+
+    private func resetPanelHeight() {
+        appliedHeight = 0
+        contentHeight = 0
+        PanelHeightCoordinator.reset(vm: vm, window: hostWindow)
+    }
+
+    /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
+    private func updatePin() {
+        let typing = !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // 错误信息在屏时也要保持展开，否则用户看到“问了但什么都没发生”
+        SharingStateManager.shared.aiPanelPinned = typing || isLoading || !errorText.isEmpty
+    }
+
+    private func send() async {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !isLoading else { return }
+
+        pendingQuestion = q          // 失败时也保留问题文本，用户能看到自己问了什么
+        question = ""
+        errorText = ""
+        isLoading = true
+        updatePin()
+
+        await ensureService()
+
+        do {
+            var req = URLRequest(url: endpoint)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 180     // 必须大于服务端 120s 上游超时，否则必然先超时
+            // 带上最近 3 轮，支持「那明天呢」这类追问
+            let history = store.turns.suffix(3).flatMap { turn in
+                [AIMessage(role: "user", content: turn.question),
+                 AIMessage(role: "assistant", content: turn.answer)]
+            }
+            req.httpBody = try JSONEncoder().encode(
+                AIRequest(question: q, web: useWeb, history: history))
+
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let parsed = try? JSONDecoder().decode(AIResponse.self, from: data)
+
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                // 服务端把真正原因放在 error 里（如“上游超时”“模型未配置”），别只报状态码
+                errorText = parsed?.error
+                    ?? "服务返回 HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)"
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+                isLoading = false
+                updatePin()
+                return
+            }
+
+            let trimmed = (parsed?.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let err = parsed?.error {
+                errorText = err
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+            } else if parsed == nil {
+                // 2xx 但正文解不出来：别把“（空回复）”写进历史
+                let raw = String(data: data.prefix(200), encoding: .utf8) ?? ""
+                errorText = "服务返回了无法解析的内容" + (raw.isEmpty ? "" : "：" + raw)
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+            } else if trimmed.isEmpty {
+                errorText = "模型返回了空回复，可重试或换模型"
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+            } else {
+                // 答案立刻落库：面板收起不会丢这一轮
+                store.append(question: q, answer: trimmed, provider: parsed?.searchProvider ?? "")
+                pendingQuestion = ""
+                failedQuestion = ""
+            }
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            errorText = "本地服务超时（180s），可能是上游慢或网络卡住"
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
+        } catch is URLError {
+            errorText = "连不上本地服务。这个 app 是沙盒的，无法自己拉起服务，请先在终端运行 notch-ai"
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
+        } catch {
+            errorText = error.localizedDescription
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
+        }
+
+        isLoading = false
+        updatePin()
+    }
+
+    // MARK: - 本地服务自启
+    /// 探活本地服务。沙盒里无法 fork 进程，所以只在非沙盒时尝试拉起。
+    private func ensureService() async {
+        if await healthOK() { return }
+        if isSandboxed { return }        // 沙盒内 Process 必被拒，别白等
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = [
+            "-lc",
+            "cd '\(aiServiceDir)' && (node server.js >>/tmp/notch-ai.log 2>&1 &)"
+        ]
+        do {
+            try proc.run()
+        } catch {
+            return
+        }
+        for _ in 0..<3 {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if await healthOK() { return }
+        }
+    }
+
+    private var isSandboxed: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    }
+
+    private func healthOK() async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:47821/health") else { return false }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2
+        do {
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            return (resp as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
         }
     }
 }
