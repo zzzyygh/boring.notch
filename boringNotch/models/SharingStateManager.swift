@@ -18,18 +18,25 @@ final class SharingStateManager: ObservableObject {
 	static let shared = SharingStateManager()
 
 	private var activeSessions: Int = 0 {
-		didSet {
-			let newValue = activeSessions > 0
-			if newValue != preventNotchClose {
-				preventNotchClose = newValue
-				if !newValue {
-					NotificationCenter.default.post(name: .sharingDidFinish, object: nil)
-				}
-			}
-		}
+		didSet { recompute(notify: true) }     // 只有分享会话归零才允许“顺带关闭”
 	}
 
-	@Published var preventNotchClose: Bool = false
+	/// AI 面板需要独立的一票：直接写 preventNotchClose 会踩掉分享会话的计数语义
+	@Published var aiPanelPinned: Bool = false {
+		didSet { recompute(notify: false) }    // AI 面板释放时不要触发关闭通知
+	}
+
+	@Published private(set) var preventNotchClose: Bool = false
+
+	private func recompute(notify: Bool) {
+		let newValue = activeSessions > 0 || aiPanelPinned
+		guard newValue != preventNotchClose else { return }
+		preventNotchClose = newValue
+		// 只有分享结束才广播：AI 面板刚出错误/答案时不能让刘海被顺带收起
+		if !newValue && notify {
+			NotificationCenter.default.post(name: .sharingDidFinish, object: nil)
+		}
+	}
 
 	private var activeDelegates: [UUID: SharingLifecycleDelegate] = [:]
 

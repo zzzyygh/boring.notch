@@ -33,16 +33,15 @@ struct AITurn: Identifiable {
 @MainActor
 struct AIPanelView: View {
     @State private var question: String = ""
-    @State private var answer: String = ""
     @State private var errorText: String = ""
     @State private var isLoading: Bool = false
     @FocusState private var inputFocused: Bool
     @ObservedObject private var store = AIChatStore.shared
     @EnvironmentObject private var vm: BoringViewModel
-    @State private var hostWindow: NSWindow?
-    @State private var lastQuestion: String = ""
-    @State private var lastProvider: String = ""
+    @State private var pendingQuestion: String = ""
+    @State private var failedQuestion: String = ""
     @State private var useWeb: Bool = true
+    @State private var hostWindow: NSWindow?
 
     /// 本地服务目录（内含 server.js），自启时用
     @AppStorage("aiServiceDir") private var aiServiceDir: String =
@@ -58,6 +57,7 @@ struct AIPanelView: View {
                 TextField("问点什么…", text: $question)
                     .textFieldStyle(.plain)
                     .focused($inputFocused)
+                    .disabled(isLoading)
                     .onSubmit { Task { await send() } }
                 Button(action: { useWeb.toggle() }) {
                     Image(systemName: useWeb ? "globe.badge.chevron.backward" : "globe")
@@ -76,7 +76,7 @@ struct AIPanelView: View {
                 .help("AI 设置")
 
                 Button(action: {
-                    SharingStateManager.shared.preventNotchClose = false
+                    SharingStateManager.shared.aiPanelPinned = false
                     vm.close()
                 }) {
                     Image(systemName: "xmark")
@@ -94,133 +94,120 @@ struct AIPanelView: View {
                 }
             }
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if store.turns.isEmpty && answer.isEmpty && errorText.isEmpty {
-                        Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ForEach(store.turns) { turn in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("问：" + turn.question)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            MarkdownText(text: turn.answer)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if store.turns.isEmpty && pendingQuestion.isEmpty && errorText.isEmpty {
+                            Text("输入问题后回车（⌘↵ 也可）。服务未启动时：cd .work/notch-ai && ./start.sh")
                                 .font(.system(size: 11))
-                            if !turn.provider.isEmpty && turn.provider != "none" {
-                                Text("来源：" + turn.provider)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.tertiary)
-                            }
+                                .foregroundStyle(.secondary)
                         }
-                        Divider()
-                    }
 
-                    if !answer.isEmpty {
-                        Text("问：" + (lastQuestion.isEmpty ? "…" : lastQuestion))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        MarkdownText(text: answer)
-                            .font(.system(size: 11))
-                    }
+                        ForEach(store.turns) { turn in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("问：" + turn.question)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                MarkdownText(text: turn.answer)
+                                    .font(.system(size: 11))
+                                if !turn.provider.isEmpty && turn.provider != "none" {
+                                    Text("来源：" + turn.provider)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .id(turn.id)
+                            Divider()
+                        }
 
-                    if !errorText.isEmpty {
-                        Text(errorText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.red)
+                        if !pendingQuestion.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("问：" + pendingQuestion)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                if isLoading {
+                                    HStack(spacing: 5) {
+                                        ProgressView().controlSize(.small)
+                                        Text("思考中…").font(.system(size: 11)).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .id("pending")
+                        }
+
+                        if !errorText.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                if !failedQuestion.isEmpty {
+                                    Text("问：" + failedQuestion)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(errorText)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red)
+                            }
+                            .id("aiError")
+                        }
+
+                        Color.clear.frame(height: 1).id("aiBottom")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: store.turns.last?.id) { _, _ in
+                    withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) }
+                }
+                .onAppear {
+                    // 打开面板时定位到最新一条
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        proxy.scrollTo("aiBottom", anchor: .bottom)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    GeometryReader { g in
-                        Color.clear.preference(key: AIContentHeightKey.self, value: g.size.height)
-                    }
-                )
-            }
-            .onPreferenceChange(AIContentHeightKey.self) { h in
-                adaptHeight(contentHeight: h)
+                .onChange(of: isLoading) { _, loading in
+                    if loading { withAnimation { proxy.scrollTo("aiBottom", anchor: .bottom) } }
+                }
             }
         }
-        .background(WindowAccessor { hostWindow = $0 })
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(WindowProbe { hostWindow = $0 })
         .onAppear {
             // 刚进 AI 页不算“正在使用”，仍然允许鼠标移开后自动收起
             updatePin()
-            // 切到 AI 页就直接可以输入：先让本 app 拿到键盘，再把焦点放进输入框
+            // 切到 AI 页直接可输入：先激活 app，再让面板成为 key window，最后抢焦点
             NSApp.activate(ignoringOtherApps: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                hostWindow?.makeKey()
                 inputFocused = true
             }
         }
         .onDisappear {
-            SharingStateManager.shared.preventNotchClose = false
-            restoreHeight()
+            SharingStateManager.shared.aiPanelPinned = false
         }
         .onChange(of: question) { _, _ in updatePin() }
         .onChange(of: isLoading) { _, _ in updatePin() }
+        .onChange(of: errorText) { _, _ in updatePin() }
     }
 
-    /// 按内容高度调整面板（B 方案）：顶边锚定，向上长高，最高 400pt。
-    private func adaptHeight(contentHeight: CGFloat) {
-        guard vm.notchState == .open else { return }
-        // 拿不到宿主窗口时保持 190：宁可滚动，也不要内容被窗口裁掉
-        guard hostWindow != nil else {
-            NSLog("[notchai] adapt skipped (no window) content=%.0f", contentHeight)
-            return
-        }
-        let chrome: CGFloat = 96                      // 输入行 + 分割线 + 内边距
-        let target = min(400, max(openNotchSize.height, contentHeight + chrome))
-        guard abs(target - vm.notchSize.height) > 6 else { return }
-
-        NSLog("[notchai] adapt content=%.0f target=%.0f from=%.0f", contentHeight, target, vm.notchSize.height)
-        // 先放大窗口，再放大内容，避免中间态被裁
-        resizeWindow(to: target)
-        vm.notchSize.height = target
-    }
-
-    private func resizeWindow(to contentHeight: CGFloat) {
-        guard let window = hostWindow else { return }
-        let screenMaxY = window.screen?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 0
-        var frame = window.frame
-        frame.size.height = contentHeight + shadowPadding
-        frame.origin.y = screenMaxY - frame.height
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
-            window.animator().setFrame(frame, display: true)
-        }
-    }
-
-    private func restoreHeight() {
-        vm.notchSize.height = openNotchSize.height
-        guard hostWindow != nil else { return }
-        resizeWindow(to: openNotchSize.height)
-    }
+    // 面板尺寸固定（openNotchSize 640×190）；长回答靠滚动查看。
+    // 曾尝试在视图层改 window frame，会与窗口层脱节（圆角被裁、切页卡顿），已回退。
 
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
     private func updatePin() {
         let typing = !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        SharingStateManager.shared.preventNotchClose = typing || isLoading || !answer.isEmpty
+        // 错误信息在屏时也要保持展开，否则用户看到“问了但什么都没发生”
+        SharingStateManager.shared.aiPanelPinned = typing || isLoading || !errorText.isEmpty
     }
 
     private func send() async {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty, !isLoading else { return }
 
-        // 上一轮的答案归档进历史（持久化）
-        if !answer.isEmpty {
-            store.append(question: lastQuestion, answer: answer, provider: lastProvider)
-            answer = ""
-        }
-        lastQuestion = q
-        lastProvider = ""
+        pendingQuestion = q          // 失败时也保留问题文本，用户能看到自己问了什么
         question = ""
-        isLoading = true
         errorText = ""
-        defer { isLoading = false }
+        isLoading = true
+        updatePin()
 
         await ensureService()
 
@@ -228,33 +215,68 @@ struct AIPanelView: View {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.timeoutInterval = 120
+            req.timeoutInterval = 180     // 必须大于服务端 120s 上游超时，否则必然先超时
             req.httpBody = try JSONEncoder().encode(AIRequest(question: q, web: useWeb))
 
             let (data, resp) = try await URLSession.shared.data(for: req)
+            let parsed = try? JSONDecoder().decode(AIResponse.self, from: data)
+
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-                errorText = "服务返回 HTTP \(code)"
+                // 服务端把真正原因放在 error 里（如“上游超时”“模型未配置”），别只报状态码
+                errorText = parsed?.error
+                    ?? "服务返回 HTTP \((resp as? HTTPURLResponse)?.statusCode ?? -1)"
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+                isLoading = false
+                updatePin()
                 return
             }
-            let parsed = try JSONDecoder().decode(AIResponse.self, from: data)
-            if let err = parsed.error {
+
+            let trimmed = (parsed?.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if let err = parsed?.error {
                 errorText = err
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+            } else if parsed == nil {
+                // 2xx 但正文解不出来：别把“（空回复）”写进历史
+                let raw = String(data: data.prefix(200), encoding: .utf8) ?? ""
+                errorText = "服务返回了无法解析的内容" + (raw.isEmpty ? "" : "：" + raw)
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
+            } else if trimmed.isEmpty {
+                errorText = "模型返回了空回复，可重试或换模型"
+                failedQuestion = pendingQuestion
+                pendingQuestion = ""
             } else {
-                answer = parsed.answer ?? "（空回复）"
-                lastProvider = parsed.searchProvider ?? ""
+                // 答案立刻落库：面板收起不会丢这一轮
+                store.append(question: q, answer: trimmed, provider: parsed?.searchProvider ?? "")
+                pendingQuestion = ""
+                failedQuestion = ""
             }
+        } catch let urlError as URLError where urlError.code == .timedOut {
+            errorText = "本地服务超时（180s），可能是上游慢或网络卡住"
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
         } catch is URLError {
-            errorText = "连不上本地服务，先启动：cd .work/notch-ai && ./start.sh"
+            errorText = "连不上本地服务。这个 app 是沙盒的，无法自己拉起服务，请先在终端运行 notch-ai"
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
         } catch {
             errorText = error.localizedDescription
+            failedQuestion = pendingQuestion
+            pendingQuestion = ""
         }
+
+        isLoading = false
+        updatePin()
     }
 
     // MARK: - 本地服务自启
-    /// 探活 http://127.0.0.1:47821/health；没起来就用 Process 拉起 server.js。
+    /// 探活本地服务。沙盒里无法 fork 进程，所以只在非沙盒时尝试拉起。
     private func ensureService() async {
         if await healthOK() { return }
+        if isSandboxed { return }        // 沙盒内 Process 必被拒，别白等
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
         proc.arguments = [
@@ -266,11 +288,14 @@ struct AIPanelView: View {
         } catch {
             return
         }
-        // 给 node 一点启动时间，最多等 3 秒
-        for _ in 0..<6 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        for _ in 0..<3 {
+            try? await Task.sleep(nanoseconds: 400_000_000)
             if await healthOK() { return }
         }
+    }
+
+    private var isSandboxed: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
     }
 
     private func healthOK() async -> Bool {
@@ -329,74 +354,86 @@ struct AISettingsView: View {
     @State private var extraBody = "{}"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("配置保存在本地服务的 .env，不写进 app。密钥留空表示保持不变。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("配置保存在本地服务的 .env，不写进 app。密钥留空表示保持不变。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
 
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
-                GridRow {
-                    Text("接口").font(.system(size: 12)).foregroundStyle(.secondary)
-                    Picker("", selection: $style) {
-                        Text("OpenAI 兼容").tag("openai")
-                        Text("Anthropic").tag("anthropic")
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                        GridRow {
+                            Text("接口").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Picker("", selection: $style) {
+                                Text("OpenAI 兼容").tag("openai")
+                                Text("Anthropic").tag("anthropic")
+                            }
+                            .labelsHidden()
+                            .frame(width: 160)
+                        }
+                        GridRow {
+                            Text("Base URL").font(.system(size: 12)).foregroundStyle(.secondary)
+                            TextField("https://…", text: $base).textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("模型").font(.system(size: 12)).foregroundStyle(.secondary)
+                            TextField("模型名", text: $model).textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("所在地").font(.system(size: 12)).foregroundStyle(.secondary)
+                            TextField("例如 杭州（留空按系统时区推断）", text: $location)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("API Key").font(.system(size: 12)).foregroundStyle(.secondary)
+                            SecureField(hasKey ? "已配置，留空不改" : "未配置", text: $key)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("Tavily Key").font(.system(size: 12)).foregroundStyle(.secondary)
+                            SecureField(hasTavily ? "已配置，留空不改" : "留空则用必应兜底", text: $tavily)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        GridRow {
+                            Text("思考强度").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Picker("", selection: $effort) {
+                                Text("跟随模型默认").tag("")
+                                Text("关闭").tag("none")
+                                Text("低").tag("low")
+                                Text("中").tag("medium")
+                                Text("高").tag("high")
+                            }
+                            .labelsHidden()
+                            .frame(width: 160)
+                        }
+                        GridRow {
+                            Text("额外参数").font(.system(size: 12)).foregroundStyle(.secondary)
+                            TextField("例如 {\"top_p\":0.9}", text: $extraBody)
+                                .textFieldStyle(.roundedBorder)
+                        }
                     }
-                    .labelsHidden()
-                    .frame(width: 160)
                 }
-                GridRow {
-                    Text("Base URL").font(.system(size: 12)).foregroundStyle(.secondary)
-                    TextField("https://…", text: $base).textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("模型").font(.system(size: 12)).foregroundStyle(.secondary)
-                    TextField("模型名", text: $model).textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("所在地").font(.system(size: 12)).foregroundStyle(.secondary)
-                    TextField("例如 杭州 / 上海浦东（留空按系统时区推断）", text: $location)
-                        .textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("API Key").font(.system(size: 12)).foregroundStyle(.secondary)
-                    SecureField(hasKey ? "已配置，留空不改" : "未配置", text: $key)
-                        .textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("Tavily Key").font(.system(size: 12)).foregroundStyle(.secondary)
-                    SecureField(hasTavily ? "已配置，留空不改" : "留空则用必应兜底", text: $tavily)
-                        .textFieldStyle(.roundedBorder)
-                }
-                GridRow {
-                    Text("思考强度").font(.system(size: 12)).foregroundStyle(.secondary)
-                    Picker("", selection: $effort) {
-                        Text("跟随模型默认").tag("")
-                        Text("关闭").tag("none")
-                        Text("低").tag("low")
-                        Text("中").tag("medium")
-                        Text("高").tag("high")
-                    }
-                    .labelsHidden()
-                    .frame(width: 160)
-                }
-                GridRow {
-                    Text("额外参数").font(.system(size: 12)).foregroundStyle(.secondary)
-                    TextField("例如 {\"top_p\":0.9}", text: $extraBody)
-                        .textFieldStyle(.roundedBorder)
-                }
+                .padding(18)
             }
 
-            Spacer(minLength: 0)
+            Divider()
 
-            HStack {
-                Text(status).font(.system(size: 11)).foregroundStyle(.secondary)
-                Spacer()
+            // 固定在底部，不随内容滚动
+            HStack(spacing: 12) {
+                Button("清空历史") { AIChatStore.shared.clear() }
+                    .help("删除本机保存的 AI 对话记录")
+                Text(status)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
                 Button("保存") { Task { await save() } }
                     .keyboardShortcut(.defaultAction)
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
-        .padding(18)
-        .frame(minWidth: 460, minHeight: 340)
+        .frame(minWidth: 460, idealWidth: 480, minHeight: 380)
         .task { await load() }
     }
 
@@ -549,6 +586,7 @@ struct MarkdownText: View {
 // MARK: - 会话历史（跨窗口开关保留）
 private struct StoredTurn: Codable { let q: String; let a: String; let p: String }
 
+@MainActor
 final class AIChatStore: ObservableObject {
     static let shared = AIChatStore()
     @Published var turns: [AITurn] = []
@@ -581,21 +619,16 @@ final class AIChatStore: ObservableObject {
 }
 
 // MARK: - B 方案辅助
-struct AIContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
 
-struct WindowAccessor: NSViewRepresentable {
+/// 只为拿到 NSWindow 以便 makeKey（不做任何尺寸调整）
+struct WindowProbe: NSViewRepresentable {
     var onWindow: (NSWindow?) -> Void
 
     final class Probe: NSView {
         var handler: ((NSWindow?) -> Void)?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            handler?(window)          // 挂上/摘下窗口时都会回调，比 makeNSView 可靠
+            handler?(window)
         }
     }
 
