@@ -699,11 +699,9 @@ struct Media: View {
 
     // Only show controller options that are available on this macOS version
     private var availableMediaControllers: [MediaControllerType] {
-        if MusicManager.shared.isNowPlayingDeprecated {
-            return MediaControllerType.allCases.filter { $0 != .nowPlaying }
-        } else {
-            return MediaControllerType.allCases
-        }
+        // 原来在探测到「Now Playing 已废弃」时会把这一项整个藏掉，
+        // 结果是用户既看不到也选不回来（探测失败/误判时尤其糟）。始终列出，选不选由用户决定。
+        MediaControllerType.allCases
     }
 }
 
