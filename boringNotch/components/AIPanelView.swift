@@ -29,33 +29,39 @@ func dlog(_ format: String, _ args: CVarArg...) {
     URLSession.shared.dataTask(with: req).resume()
 }
 
-// MARK: - 语音输入（Apple 端上识别）
-/// 用 SFSpeechRecognizer 的端上模式：不联网、不上传音频。
-/// 只负责把语音转成文字；纠错交给模型（提示词里说明这是语音输入）。
+// MARK: - 语音输入（Apple 端上识别，支持停顿后续说）
+/// 关键设计：SFSpeechRecognizer 的「一段话说完」会 finalize，但用户还没说完。
+/// 所以引擎常开、每个识别任务结束后把文本累积到 committed，再开新任务接着听；
+/// 只有用户主动停止（打字/提交/收起）才真正关麦。
 @MainActor
 final class VoiceInput: ObservableObject {
     static let shared = VoiceInput()
     @Published private(set) var isListening = false
     @Published private(set) var lastError: String?
-    /// 最新识别结果。视图晚于麦克风挂载时，靠它把已经识别到的文字补进去（不丢首句）
     private(set) var latestText: String = ""
+
+    var onText: ((String) -> Void)?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
-    /// 启动过程中的单飞锁：start() 要经过异步授权回调，光靠 isListening 挡不住并发调用
     private var starting = false
-
-    /// 识别到文字就回调（含中间结果，输入框要跟着变）
-    var onText: ((String) -> Void)?
+    private var userStopped = true
+    private var tapInstalled = false
+    /// 已确认的文本（跨多次识别任务累积）
+    private var committed = ""
 
     func toggle() { isListening ? stop() : start() }
 
     func start() {
         guard !isListening, !starting else { return }
         starting = true
+        userStopped = false
+        committed = ""
+        latestText = ""
         lastError = nil
+
         SFSpeechRecognizer.requestAuthorization { status in
             Task { @MainActor in
                 guard status == .authorized else {
@@ -81,81 +87,112 @@ final class VoiceInput: ObservableObject {
 
     private func begin() {
         defer { starting = false }
-        if engine.isRunning { engine.stop() }
-        let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-        guard let rec, rec.isAvailable else {
+        guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")), rec.isAvailable else {
             lastError = "本机中文语音识别不可用"
-            dlog("[Voice] recognizer 不可用 available=%d", rec?.isAvailable == true ? 1 : 0)
+            dlog("[Voice] recognizer 不可用")
             return
         }
         recognizer = rec
-
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
-        request = req
 
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
         dlog("[Voice] 输入格式 %.0fHz %dch", fmt.sampleRate, fmt.channelCount)
         guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
-            // 没有可用输入设备时这里会是 0，直接 start 会抛异常且没有音频
             lastError = "没有可用的麦克风输入"
-            dlog("[Voice] 输入格式无效，放弃")
             cleanup()
             return
         }
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
-            req.append(buffer)
+
+        if !tapInstalled {
+            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buffer, _ in
+                self?.request?.append(buffer)
+            }
+            tapInstalled = true
         }
         engine.prepare()
-        do { try engine.start() } catch {
-            lastError = "麦克风启动失败：\(error.localizedDescription)"
-            dlog("[Voice] 引擎启动失败 %@", error.localizedDescription)
-            cleanup()
-            return
+        if !engine.isRunning {
+            do { try engine.start() } catch {
+                lastError = "麦克风启动失败：\(error.localizedDescription)"
+                dlog("[Voice] 引擎启动失败 %@", error.localizedDescription)
+                cleanup()
+                return
+            }
         }
 
         isListening = true
-        latestText = ""
-        dlog("[Voice] 开始监听 onDevice=%d", req.requiresOnDeviceRecognition ? 1 : 0)
+        dlog("[Voice] 开始监听 onDevice=%d", rec.supportsOnDeviceRecognition ? 1 : 0)
+        startTask()
+    }
+
+    /// 开一段新的识别任务（引擎保持运行，音频不断流）
+    private func startTask() {
+        guard let rec = recognizer, isListening, !userStopped else { return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        request = req
 
         task = rec.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
-            if let result {
-                let text = result.bestTranscription.formattedString
-                Task { @MainActor in
-                    self.latestText = text
-                    self.onText?(text)
-                    if result.isFinal { self.stop() }
+            Task { @MainActor in
+                if let result {
+                    let seg = result.bestTranscription.formattedString
+                    let combined = self.committed + seg
+                    self.latestText = combined
+                    self.onText?(combined)
+
+                    if result.isFinal {
+                        // 这一段说完了，但用户可能还要接着说：累积后自动续听
+                        self.committed = combined
+                        dlog("[Voice] 段落结束，累积 %d 字，续听", combined.count)
+                        self.restartTask()
+                    }
                 }
-            }
-            if let error {
-                dlog("[Voice] 识别结束 %@", error.localizedDescription)
-                Task { @MainActor in
-                    if self.isListening { self.stop() }
+                if error != nil, !self.userStopped {
+                    dlog("[Voice] 任务错误，续听：%@", error?.localizedDescription ?? "")
+                    self.restartTask()
                 }
             }
         }
     }
 
-    func stop() {
-        guard isListening else { return }
-        isListening = false
-        dlog("[Voice] 停止监听")
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+    private func restartTask() {
+        guard isListening, !userStopped else { return }
         request?.endAudio()
         task?.cancel()
         request = nil
         task = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.startTask()
+        }
+    }
+
+    func stop() {
+        guard isListening || starting else { return }
+        userStopped = true
+        isListening = false
+        starting = false
+        dlog("[Voice] 停止监听（累积 %d 字）", committed.count)
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        committed = ""
     }
 
     private func cleanup() {
         isListening = false
+        starting = false
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         request = nil
         task = nil
     }
