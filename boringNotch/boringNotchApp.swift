@@ -288,7 +288,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.alphaValue = 1
     }
 
+    /// 关闭沙盒后 UserDefaults 从容器搬到 ~/Library/Preferences，
+    /// 把旧容器里的业务数据搬一次，避免历史记录与打卡计数看起来“丢了”。
+    private func migrateDefaultsOutOfSandbox() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let oldPlist = home.appendingPathComponent("Library/Containers/theboringteam.boringnotch/Data/Library/Preferences/theboringteam.boringnotch.plist")
+        guard let dict = NSDictionary(contentsOf: oldPlist) as? [String: Any] else { return }
+
+        let ud = UserDefaults.standard
+        var migrated = 0
+        for (k, v) in dict where !k.hasPrefix("Apple") && !k.hasPrefix("NS") && ud.object(forKey: k) == nil {
+            ud.set(v, forKey: k)
+            migrated += 1
+        }
+        NSLog("[Migrate] 从沙盒容器迁移 %d 个键", migrated)
+        dlog("[Migrate] 从沙盒容器迁移 %d 个键", migrated)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        migrateDefaultsOutOfSandbox()
 
         NotificationCenter.default.addObserver(
             self,
