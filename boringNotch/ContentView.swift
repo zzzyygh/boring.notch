@@ -550,6 +550,7 @@ struct ContentView: View {
         if coordinator.firstLaunch { return }
         hoverTask?.cancel()
         
+        dlog("[Hover] hovering=%d state=%d view=%@", hovering ? 1 : 0, vm.notchState == .open ? 1 : 0, String(describing: coordinator.currentView))
         if hovering {
             withAnimation(animationSpring) {
                 isHovering = true

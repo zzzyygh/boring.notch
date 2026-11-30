@@ -244,19 +244,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.disableSkyLight()
         }
 
-        // 用容器把 SwiftUI 内容“钉”在窗口内容区上：
-        // 直接把 NSHostingView 当 contentView 时，它按 SwiftUI 内容的理想尺寸自定大小，
-        // 窗口尺寸一变（自适应长高/收回收）就会有几帧内容比窗口高 → 被垂直居中 → 顶部露空/整体下沉。
-        let container = NSView(frame: NSRect(origin: .zero, size: rect.size))
-        container.autoresizesSubviews = true
+        // 回退：曾经用 NSView 容器包住 hosting view（为了修高度位移），
+        // 但那一版装上去之后刘海完全不响应悬停了，先恢复成直接当 contentView。
         let host = NSHostingView(
             rootView: ContentView()
                 .environmentObject(viewModel)
         )
-        host.frame = container.bounds
-        host.autoresizingMask = [.width, .height]
-        container.addSubview(host)
-        window.contentView = container
+        window.contentView = host
 
         window.orderFrontRegardless()
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
