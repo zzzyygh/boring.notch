@@ -67,7 +67,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var isScreenLocked: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
-    private var probeTimer: Timer?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
@@ -308,28 +307,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         dlog("[Migrate] 从沙盒容器迁移 %d 个键", migrated)
     }
 
-    /// 探针：指针是否落在刘海区域内、窗口的关键属性。用于定位「悬停无反应」。
-    private func startHoverProbe() {
-        probeTimer?.invalidate()
-        probeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-            Task { @MainActor in
-                guard let uwWindow = self.window else { return }
-                let mouse = NSEvent.mouseLocation
-                let f = uwWindow.frame
-                let inside = mouse.x >= f.minX && mouse.x <= f.maxX && mouse.y >= f.maxY - 40
-                let vm = self.viewModels.values.first
-                dlog("[Probe] inside=%d mouse=(%.0f,%.0f) win=(%.0fx%.0f@%.0f,%.0f) level=%.0f ignoresMouse=%d visible=%d state=%d size=%.0f",
-                     inside ? 1 : 0, mouse.x, mouse.y, f.width, f.height, f.minX, f.minY,
-                     Double(uwWindow.level.rawValue), uwWindow.ignoresMouseEvents ? 1 : 0,
-                     uwWindow.isVisible ? 1 : 0,
-                     (vm?.notchState == .open) ? 1 : 0, Double(vm?.notchSize.height ?? -1))
-            }
-        }
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         migrateDefaultsOutOfSandbox()
-        startHoverProbe()
 
         NotificationCenter.default.addObserver(
             self,
