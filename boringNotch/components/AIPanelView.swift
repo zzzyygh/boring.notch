@@ -7,6 +7,8 @@
 //
 
 import AppKit
+import AVFoundation
+import Speech
 import SwiftUI
 
 // MARK: - AI 面板
@@ -25,6 +27,117 @@ func dlog(_ format: String, _ args: CVarArg...) {
     req.timeoutInterval = 2
     req.httpBody = try? JSONSerialization.data(withJSONObject: ["msg": msg])
     URLSession.shared.dataTask(with: req).resume()
+}
+
+// MARK: - 语音输入（Apple 端上识别）
+/// 用 SFSpeechRecognizer 的端上模式：不联网、不上传音频。
+/// 只负责把语音转成文字；纠错交给模型（提示词里说明这是语音输入）。
+@MainActor
+final class VoiceInput: ObservableObject {
+    static let shared = VoiceInput()
+    @Published private(set) var isListening = false
+    @Published private(set) var lastError: String?
+
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var recognizer: SFSpeechRecognizer?
+
+    /// 识别到文字就回调（含中间结果，输入框要跟着变）
+    var onText: ((String) -> Void)?
+
+    func toggle() { isListening ? stop() : start() }
+
+    func start() {
+        guard !isListening else { return }
+        lastError = nil
+        SFSpeechRecognizer.requestAuthorization { status in
+            Task { @MainActor in
+                guard status == .authorized else {
+                    self.lastError = "语音识别未授权（系统设置 → 隐私与安全性 → 语音识别）"
+                    dlog("[Voice] 未授权 raw=%d", status.rawValue)
+                    return
+                }
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    Task { @MainActor in
+                        guard granted else {
+                            self.lastError = "麦克风未授权（系统设置 → 隐私与安全性 → 麦克风）"
+                            dlog("[Voice] 麦克风未授权")
+                            return
+                        }
+                        self.begin()
+                    }
+                }
+            }
+        }
+    }
+
+    private func begin() {
+        let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+        guard let rec, rec.isAvailable else {
+            lastError = "本机中文语音识别不可用"
+            return
+        }
+        recognizer = rec
+
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        request = req
+
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            req.append(buffer)
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            lastError = "麦克风启动失败：\(error.localizedDescription)"
+            dlog("[Voice] 引擎启动失败 %@", error.localizedDescription)
+            cleanup()
+            return
+        }
+
+        isListening = true
+        dlog("[Voice] 开始监听 onDevice=%d", req.requiresOnDeviceRecognition ? 1 : 0)
+
+        task = rec.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let text = result.bestTranscription.formattedString
+                Task { @MainActor in
+                    self.onText?(text)
+                    if result.isFinal { self.stop() }
+                }
+            }
+            if let error {
+                dlog("[Voice] 识别结束 %@", error.localizedDescription)
+                Task { @MainActor in
+                    if self.isListening { self.stop() }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        guard isListening else { return }
+        isListening = false
+        dlog("[Voice] 停止监听")
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+    }
+
+    private func cleanup() {
+        isListening = false
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request = nil
+        task = nil
+    }
 }
 
 /// 打开态的基准内容高度：首页要给快捷输入条留位置，AI 页沿用同一基准，
@@ -257,7 +370,10 @@ struct AIPanelView: View {
     @State private var failedQuestion: String = ""
     /// 「已在浏览器打开 N 个链接」这类动作回执
     @State private var openedNote: String = ""
+    @ObservedObject private var voice = VoiceInput.shared
     @State private var useWeb: Bool = true
+    /// 语音写入输入框时，别把它当成“用户打字”从而停掉监听
+    @State private var voiceWriting = false
     @State private var hostWindow: NSWindow?
     /// ScrollView 内内容的自然高度（与视口无关，所以不会形成反馈环）
     @State private var contentHeight: CGFloat = 0
@@ -291,6 +407,12 @@ struct AIPanelView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let ve = voice.lastError {
+                            Text(ve)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange)
+                        }
+
                         if !openedNote.isEmpty {
                             Text(openedNote)
                                 .font(.system(size: 10))
@@ -387,6 +509,15 @@ struct AIPanelView: View {
             }
             Divider()
             HStack(spacing: 6) {
+                Button {
+                    voice.toggle()
+                } label: {
+                    Image(systemName: voice.isListening ? "mic.fill" : "mic")
+                        .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(voice.isListening ? "正在听…点一下停止" : "语音输入（Apple 端上识别）")
+
                 Image(systemName: "sparkles")
                     .foregroundStyle(.secondary)
                 TextField("问点什么…", text: $question)
@@ -436,6 +567,11 @@ struct AIPanelView: View {
         .onAppear {
             // 刚进 AI 页不算“正在使用”，仍然允许鼠标移开后自动收起
             updatePin()
+            voice.onText = { text in
+                voiceWriting = true
+                question = text
+                voiceWriting = false
+            }
             applyPanelHeight()          // 历史里的长回答，进来就按内容高度撑开
             if let queued = AIQuickSubmit.shared.take() {
                 question = queued
@@ -444,6 +580,7 @@ struct AIPanelView: View {
             focusInput()
         }
         .onDisappear {
+            voice.stop()
             SharingStateManager.shared.aiPanelPinned = false
             // 只在面板已经关闭时收回窗口：切页时缩高会把鼠标裁出面板 → 自动收起
             if vm.notchState == .closed {
@@ -469,7 +606,11 @@ struct AIPanelView: View {
             windowRetries = 0
             applyPanelHeight()
         }
-        .onChange(of: question) { _, _ in updatePin() }
+        .onChange(of: question) { _, new in
+            updatePin()
+            // 用户自己打字 → 停止语音，避免一边说一边被覆盖
+            if voice.isListening, !voiceWriting, !new.isEmpty { voice.stop() }
+        }
         .onChange(of: isLoading) { _, _ in updatePin() }
         .onChange(of: errorText) { _, _ in updatePin() }
     }
@@ -613,6 +754,7 @@ struct AIPanelView: View {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isLoading else { return }
 
+        voice.stop()
         pendingQuestion = q          // 失败时也保留问题文本，用户能看到自己问了什么
         question = ""
         errorText = ""

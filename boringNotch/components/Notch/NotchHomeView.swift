@@ -704,6 +704,9 @@ struct NotchHomeView: View {
 
     // 首页底部快捷输入：回车即跳到 AI 页问答（AI 页保留下来看历史）
     @ObservedObject private var store = WidgetStore.shared
+    @ObservedObject private var voice = VoiceInput.shared
+    /// 语音写入输入框时不当成打字
+    @State private var voiceWriting = false
     @State private var quickText: String = ""
     @State private var hostWindow: NSWindow?
     @FocusState private var quickFocused: Bool
@@ -727,9 +730,15 @@ struct NotchHomeView: View {
                 PanelHeightCoordinator.apply(
                     contentHeight: panelBaselineHeight, vm: vm, window: hostWindow, force: true)
             }
+            voice.onText = { text in
+                voiceWriting = true
+                quickText = text
+                voiceWriting = false
+            }
             focusQuickInput()
         }
         .onDisappear {
+            voice.stop()
             // 关闭时收回窗口高度；切页不缩（缩了会把鼠标裁出面板）
             if vm.notchState == .closed {
                 PanelHeightCoordinator.reset(vm: vm, window: hostWindow)
@@ -795,6 +804,16 @@ struct NotchHomeView: View {
                 .buttonStyle(.plain)
                 .help("\(w.title)：\(w.count)/\(w.goal)\(w.unit)（点一下记一次）")
             }
+
+            Button {
+                VoiceInput.shared.toggle()
+            } label: {
+                Image(systemName: VoiceInput.shared.isListening ? "mic.fill" : "mic")
+                    .font(.system(size: 10))
+                    .foregroundStyle(VoiceInput.shared.isListening ? Color.red : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(VoiceInput.shared.isListening ? "正在听…点一下停止" : "语音输入")
 
             Image(systemName: "sparkles")
                 .font(.system(size: 10))
