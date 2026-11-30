@@ -747,16 +747,22 @@ struct NotchHomeView: View {
 
     /// 面板默认不是 key window，输入框拿不到键盘焦点 —— 进首页就把焦点交给它，直接能打字。
     /// 窗口对象要显式传进来：等 0.12s 的那些闭包里再读 @State 可能还是旧值。
-    private func focusQuickInput(_ window: NSWindow? = nil) {
+    private func focusQuickInput(_ window: NSWindow? = nil, attempt: Int = 0) {
         guard let w = window ?? hostWindow else {
-            dlog("[HomeAI] 还没有窗口，等 WindowProbe 回调")
+            if attempt < 6 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focusQuickInput(nil, attempt: attempt + 1) }
+            }
             return
         }
         NSApp.activate(ignoringOtherApps: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            w.makeKey()
-            quickFocused = true
-            dlog("[HomeAI] 焦点交给快捷输入 isKey=%d", w.isKeyWindow ? 1 : 0)
+        NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        w.orderFrontRegardless()
+        w.makeKey()
+        quickFocused = true
+        let responder = w.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+        dlog("[Focus] Home 第 %d 次 isKey=%d responder=%@", attempt, w.isKeyWindow ? 1 : 0, responder)
+        if !w.isKeyWindow, attempt < 4 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { focusQuickInput(w, attempt: attempt + 1) }
         }
     }
 

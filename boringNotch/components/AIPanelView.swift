@@ -441,12 +441,7 @@ struct AIPanelView: View {
                 question = queued
                 Task { await send() }
             }
-            // 切到 AI 页直接可输入：先激活 app，再让面板成为 key window，最后抢焦点
-            NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                hostWindow?.makeKey()
-                inputFocused = true
-            }
+            focusInput()
         }
         .onDisappear {
             SharingStateManager.shared.aiPanelPinned = false
@@ -584,6 +579,27 @@ struct AIPanelView: View {
         appliedHeight = 0
         contentHeight = 0
         PanelHeightCoordinator.reset(vm: vm, window: hostWindow)
+    }
+
+    /// 抢键盘焦点：面板是 nonactivating panel，只调一次 makeKey() 会静默失败，
+    /// 所以强制激活 app、orderFront、makeKey 三步都做，并在失败时重试。
+    private func focusInput(attempt: Int = 0) {
+        guard let w = hostWindow else {
+            if attempt < 6 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { focusInput(attempt: attempt + 1) }
+            }
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+        w.orderFrontRegardless()
+        w.makeKey()
+        inputFocused = true
+        let responder = w.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+        dlog("[Focus] AI 第 %d 次 isKey=%d responder=%@", attempt, w.isKeyWindow ? 1 : 0, responder)
+        if !w.isKeyWindow, attempt < 4 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { focusInput(attempt: attempt + 1) }
+        }
     }
 
     /// 只有“输入框里有内容”或“正在等回答”时才阻止自动收起。
