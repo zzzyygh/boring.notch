@@ -37,6 +37,8 @@ final class VoiceInput: ObservableObject {
     static let shared = VoiceInput()
     @Published private(set) var isListening = false
     @Published private(set) var lastError: String?
+    /// 最新识别结果。视图晚于麦克风挂载时，靠它把已经识别到的文字补进去（不丢首句）
+    private(set) var latestText: String = ""
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -99,6 +101,7 @@ final class VoiceInput: ObservableObject {
         }
 
         isListening = true
+        latestText = ""
         dlog("[Voice] 开始监听 onDevice=%d", req.requiresOnDeviceRecognition ? 1 : 0)
 
         task = rec.recognitionTask(with: req) { [weak self] result, error in
@@ -106,6 +109,7 @@ final class VoiceInput: ObservableObject {
             if let result {
                 let text = result.bestTranscription.formattedString
                 Task { @MainActor in
+                    self.latestText = text
                     self.onText?(text)
                     if result.isFinal { self.stop() }
                 }
@@ -578,10 +582,10 @@ struct AIPanelView: View {
                 Task { await send() }
             }
             focusInput()
-            // 与首页一致：进 AI 页也自动开麦（已在听则不重复启动）
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                if vm.notchState == .open, !voice.isListening { voice.start() }
-            }
+            // 立即开麦（麦克风启动只要几十毫秒，不该等焦点）；已在听则不重复启动
+            if !voice.isListening { voice.start() }
+            // 视图晚于识别结果出现时，把已识别到的文字补进来，避免首句丢失
+            if !voice.latestText.isEmpty { question = voice.latestText }
         }
         .onDisappear {
             voice.stop()
