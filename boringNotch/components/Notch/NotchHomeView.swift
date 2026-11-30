@@ -736,7 +736,7 @@ struct NotchHomeView: View {
                 voiceWriting = false
             }
             focusQuickInput()
-            if !voice.isListening { voice.start() }
+            // 启动统一交给 ContentView 的 notchState 钩子（那里更早且有单飞锁），这里只补读缓存
             if !voice.latestText.isEmpty { quickText = voice.latestText }
         }
         .onDisappear {

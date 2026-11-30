@@ -180,7 +180,7 @@ struct ContentView: View {
                         // 展开瞬间就开麦：比等待视图 onAppear 更早，能多抢到约 0.3~0.4 秒（展开动画）的说话时间
                         if newState == .open,
                            (coordinator.currentView == .home || coordinator.currentView == .ai) {
-                            if !VoiceInput.shared.isListening { VoiceInput.shared.start() }
+                            VoiceInput.shared.start()   // 内部有单飞锁，重复调用安全
                         } else if newState == .closed {
                             VoiceInput.shared.stop()
                         }

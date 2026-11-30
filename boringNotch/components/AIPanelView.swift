@@ -44,6 +44,8 @@ final class VoiceInput: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
+    /// 启动过程中的单飞锁：start() 要经过异步授权回调，光靠 isListening 挡不住并发调用
+    private var starting = false
 
     /// 识别到文字就回调（含中间结果，输入框要跟着变）
     var onText: ((String) -> Void)?
@@ -51,11 +53,13 @@ final class VoiceInput: ObservableObject {
     func toggle() { isListening ? stop() : start() }
 
     func start() {
-        guard !isListening else { return }
+        guard !isListening, !starting else { return }
+        starting = true
         lastError = nil
         SFSpeechRecognizer.requestAuthorization { status in
             Task { @MainActor in
                 guard status == .authorized else {
+                    self.starting = false
                     self.lastError = "语音识别未授权（系统设置 → 隐私与安全性 → 语音识别）"
                     dlog("[Voice] 未授权 raw=%d", status.rawValue)
                     return
@@ -63,6 +67,7 @@ final class VoiceInput: ObservableObject {
                 AVCaptureDevice.requestAccess(for: .audio) { granted in
                     Task { @MainActor in
                         guard granted else {
+                            self.starting = false
                             self.lastError = "麦克风未授权（系统设置 → 隐私与安全性 → 麦克风）"
                             dlog("[Voice] 麦克风未授权")
                             return
@@ -75,9 +80,12 @@ final class VoiceInput: ObservableObject {
     }
 
     private func begin() {
+        defer { starting = false }
+        if engine.isRunning { engine.stop() }
         let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
         guard let rec, rec.isAvailable else {
             lastError = "本机中文语音识别不可用"
+            dlog("[Voice] recognizer 不可用 available=%d", rec?.isAvailable == true ? 1 : 0)
             return
         }
         recognizer = rec
@@ -88,8 +96,17 @@ final class VoiceInput: ObservableObject {
         request = req
 
         let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        dlog("[Voice] 输入格式 %.0fHz %dch", fmt.sampleRate, fmt.channelCount)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+            // 没有可用输入设备时这里会是 0，直接 start 会抛异常且没有音频
+            lastError = "没有可用的麦克风输入"
+            dlog("[Voice] 输入格式无效，放弃")
+            cleanup()
+            return
+        }
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { buffer, _ in
             req.append(buffer)
         }
         engine.prepare()
@@ -582,9 +599,7 @@ struct AIPanelView: View {
                 Task { await send() }
             }
             focusInput()
-            // 立即开麦（麦克风启动只要几十毫秒，不该等焦点）；已在听则不重复启动
-            if !voice.isListening { voice.start() }
-            // 视图晚于识别结果出现时，把已识别到的文字补进来，避免首句丢失
+            // 启动统一交给 ContentView 的 notchState 钩子；这里只把已识别到的文字补进来
             if !voice.latestText.isEmpty { question = voice.latestText }
         }
         .onDisappear {
