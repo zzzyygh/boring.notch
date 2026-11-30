@@ -736,6 +736,10 @@ struct NotchHomeView: View {
                 voiceWriting = false
             }
             focusQuickInput()
+            // 面板一展开就听：先让输入框拿到焦点，再开麦，避免首字被吞
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if vm.notchState == .open, !voice.isListening { voice.start() }
+            }
         }
         .onDisappear {
             voice.stop()

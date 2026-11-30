@@ -578,6 +578,10 @@ struct AIPanelView: View {
                 Task { await send() }
             }
             focusInput()
+            // 与首页一致：进 AI 页也自动开麦（已在听则不重复启动）
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if vm.notchState == .open, !voice.isListening { voice.start() }
+            }
         }
         .onDisappear {
             voice.stop()
