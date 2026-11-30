@@ -49,6 +49,8 @@ final class VoiceInput: ObservableObject {
     private var starting = false
     private var userStopped = true
     private var tapInstalled = false
+    /// 续听单飞锁：段落结束和任务报错都会调 restartTask，不加锁会并发开两个任务互相覆盖
+    private var restarting = false
     /// 已确认的文本（跨多次识别任务累积）
     private var committed = ""
 
@@ -157,12 +159,14 @@ final class VoiceInput: ObservableObject {
     }
 
     private func restartTask() {
-        guard isListening, !userStopped else { return }
+        guard isListening, !userStopped, !restarting else { return }
+        restarting = true
         request?.endAudio()
         task?.cancel()
         request = nil
         task = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.restarting = false
             self?.startTask()
         }
     }
@@ -172,6 +176,7 @@ final class VoiceInput: ObservableObject {
         userStopped = true
         isListening = false
         starting = false
+        restarting = false
         dlog("[Voice] 停止监听（累积 %d 字）", committed.count)
         engine.stop()
         if tapInstalled {
